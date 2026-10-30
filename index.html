@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="tr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>STL Arşivi</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <div id="app">
+      <aside id="sidebar">
+        <div class="brand">STL Arşivi</div>
+
+        <section>
+          <h3>Durum</h3>
+          <ul id="status-list" class="nav"></ul>
+        </section>
+
+        <section>
+          <h3>Etiketler</h3>
+          <ul id="tag-list" class="nav"></ul>
+        </section>
+
+        <section>
+          <h3>
+            Klasörler
+            <button id="add-folder" class="icon-btn" title="Klasör ekle">+</button>
+          </h3>
+          <ul id="folder-list" class="nav"></ul>
+        </section>
+
+        <div class="sidebar-foot">
+          <button id="rescan" class="btn wide">Yeniden tara</button>
+        </div>
+      </aside>
+
+      <main id="main">
+        <header id="toolbar">
+          <input id="search" type="search" placeholder="Ara: ad, etiket, not…" autocomplete="off" />
+          <select id="sort">
+            <option value="added">Eklenme (yeni)</option>
+            <option value="name">Ad (A-Z)</option>
+            <option value="mtime">Değiştirilme</option>
+            <option value="size">Dosya boyutu</option>
+            <option value="status">Durum</option>
+          </select>
+          <span id="count" class="muted"></span>
+          <button id="forget-missing" class="btn danger hidden">Kayıpları arşivden sil</button>
+        </header>
+        <div id="grid"></div>
+        <div id="empty" class="empty hidden">
+          <p>Henüz model yok.</p>
+          <button id="empty-add" class="btn primary">STL klasörü ekle</button>
+        </div>
+        <footer id="statusbar"><span id="progress"></span></footer>
+      </main>
+
+      <aside id="detail" class="hidden"></aside>
+    </div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
