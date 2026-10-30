@@ -29,7 +29,7 @@ npm run tauri build    # kurulum dosyası üret (çalıştığın işletim siste
 
 ## Windows kurulum dosyası
 
-Windows `.msi`/`.exe` dosyası Mac'te üretilemez. İki yol var:
+Windows kurulum dosyası (`setup.exe`) Mac'te üretilemez. İki yol var:
 
 1. Projeyi GitHub'a yükle; **Actions → build → Run workflow** ile Mac ve Windows kurulumları birlikte üretilir (`.github/workflows/build.yml`).
 2. Bir Windows bilgisayarda yukarıdaki geliştirme adımlarını çalıştır.
