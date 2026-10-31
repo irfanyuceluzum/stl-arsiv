@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2a3142"/>
+      <stop offset="1" stop-color="#12151c"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.42" r="0.5">
+      <stop offset="0" stop-color="#4f8cff" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#4f8cff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="top" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#cfe0ff"/>
+      <stop offset="1" stop-color="#8fb3ff"/>
+    </linearGradient>
+    <linearGradient id="left" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5b8dff"/>
+      <stop offset="1" stop-color="#3a66d6"/>
+    </linearGradient>
+    <linearGradient id="right" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3460c9"/>
+      <stop offset="1" stop-color="#22449a"/>
+    </linearGradient>
+  </defs>
+
+  <!-- macOS ızgarası: 824x824 içerik, 100px kenar boşluğu -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#glow)"/>
+  <rect x="101.5" y="101.5" width="821" height="821" rx="183.5" fill="none" stroke="#ffffff" stroke-opacity="0.08" stroke-width="3"/>
+
+  <!-- gölge -->
+  <ellipse cx="512" cy="700" rx="224.2" ry="96" fill="#000" opacity="0.35"/>
+
+  <!-- küp yüzleri -->
+  <polygon points="276.0,372.2 512.0,508.3 512.0,758.3 276.0,622.2" fill="url(#left)"/>
+  <polygon points="512.0,508.3 748.0,372.2 748.0,622.2 512.0,758.3" fill="url(#right)"/>
+  <!-- baskı katmanları -->
+  <g stroke="#ffffff" stroke-opacity="0.16" stroke-width="5" stroke-linecap="round">
+    <line x1="276" y1="397.2" x2="512" y2="533.3"/><line x1="276" y1="422.2" x2="512" y2="558.3"/><line x1="276" y1="447.2" x2="512" y2="583.3"/><line x1="276" y1="472.2" x2="512" y2="608.3"/><line x1="276" y1="497.2" x2="512" y2="633.3"/><line x1="276" y1="522.2" x2="512" y2="658.3"/><line x1="276" y1="547.2" x2="512" y2="683.3"/><line x1="276" y1="572.2" x2="512" y2="708.3"/><line x1="276" y1="597.2" x2="512" y2="733.3"/>
+  </g>
+  <g stroke="#000000" stroke-opacity="0.18" stroke-width="5" stroke-linecap="round">
+    <line x1="512" y1="533.3" x2="748" y2="397.2"/><line x1="512" y1="558.3" x2="748" y2="422.2"/><line x1="512" y1="583.3" x2="748" y2="447.2"/><line x1="512" y1="608.3" x2="748" y2="472.2"/><line x1="512" y1="633.3" x2="748" y2="497.2"/><line x1="512" y1="658.3" x2="748" y2="522.2"/><line x1="512" y1="683.3" x2="748" y2="547.2"/><line x1="512" y1="708.3" x2="748" y2="572.2"/><line x1="512" y1="733.3" x2="748" y2="597.2"/>
+  </g>
+  <polygon points="512.0,236.0 748.0,372.2 512.0,508.3 276.0,372.2" fill="url(#top)"/>
+  <!-- kenar parlaması -->
+  <polyline points="276.0,372.2 512.0,508.3 748.0,372.2" fill="none" stroke="#ffffff" stroke-opacity="0.55" stroke-width="5" stroke-linejoin="round"/>
+  <line x1="512" y1="508.344" x2="512" y2="758.344" stroke="#ffffff" stroke-opacity="0.25" stroke-width="4"/>
+
+  <!-- durum noktaları: basıldı · boyandı · satıldı -->
+  <g>
+    <circle cx="442" cy="852" r="22" fill="#10b981"/>
+    <circle cx="512" cy="852" r="22" fill="#a855f7"/>
+    <circle cx="582" cy="852" r="22" fill="#ef4444"/>
+  </g>
+</svg>
