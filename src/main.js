@@ -1,88 +1,104 @@
-import { invoke, convertFileSrc } from "@tauri-apps/api/core";
+import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { open, confirm, message } from "@tauri-apps/plugin-dialog";
-import { Viewer, parseStl, renderThumbnail } from "./viewer.js";
+import { open, save, confirm, message } from "@tauri-apps/plugin-dialog";
+import { $, $$, esc, trLower, trCompare, fmtNum, fmtSize, imgSrc, STATUSES, STATUS, TYPE_LABEL, toast, debounce } from "./util.js";
+import { PARCA_KAT, katAd, katSira, basHarf, stlListesi, YAZICILAR, ayarlar } from "./rules.js";
+import { loadFigure, renderPreview } from "./viewer.js";
+import { openDetail, closeDetail, refreshDetail, detailId } from "./detail.js";
+import { openInbox, refreshInboxCount } from "./inbox.js";
 
-const STATUSES = [
-  { key: "yeni", label: "Yeni", color: "#8a93a3" },
-  { key: "basilacak", label: "Basılacak", color: "#3b82f6" },
-  { key: "basiliyor", label: "Basılıyor", color: "#f59e0b" },
-  { key: "basildi", label: "Basıldı", color: "#10b981" },
-  { key: "boyandi", label: "Boyandı", color: "#a855f7" },
-  { key: "satildi", label: "Satıldı", color: "#ef4444" },
-];
-const STATUS = Object.fromEntries(STATUSES.map((s, i) => [s.key, { ...s, order: i }]));
+// ---------------- Durum ----------------
 
-const state = {
-  models: [],
+export const S = {
+  figs: [],
   folders: [],
-  filter: { status: null, tag: null, folder: null, missing: false },
+  shelf: "tum",
+  filters: new Set(),
   q: "",
-  sort: "added",
-  scanning: false,
+  fileHits: null, // dosya adlarında arama sonucu (figür kimlikleri)
+  sort: "name",
   selected: new Set(),
   lastClicked: null,
+  scanning: false,
+  print: ayarlar(),
+  inboxCount: 0,
 };
 
-const $ = (s) => document.querySelector(s);
-const esc = (s) =>
-  String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-const fmtSize = (b) =>
-  b > 1 << 30 ? (b / (1 << 30)).toFixed(1) + " GB" : b > 1 << 20 ? (b / (1 << 20)).toFixed(1) + " MB" : Math.ceil(b / 1024) + " KB";
-const fmtDim = (m) =>
-  !m.measured ? "Ölçülüyor…" : [m.dx, m.dy, m.dz].map((v) => (v >= 100 ? v.toFixed(0) : v.toFixed(1))).join(" × ") + " mm";
-const fmtNum = (n) => n.toLocaleString("tr-TR");
-const thumbUrl = (m) => (m.thumb ? `${convertFileSrc(m.thumb)}?v=${m.thumb_ver}` : null);
-const byId = (id) => state.models.find((m) => m.id === id);
+try {
+  const v = JSON.parse(localStorage.getItem("stl-arsiv:gorunum") || "{}");
+  if (v.shelf) S.shelf = v.shelf;
+  if (v.sort) S.sort = v.sort;
+} catch {}
+const saveView = () => {
+  try {
+    localStorage.setItem("stl-arsiv:gorunum", JSON.stringify({ shelf: S.shelf, sort: S.sort }));
+  } catch {}
+};
 
-async function call(cmd, args) {
+export const byId = (id) => S.figs.find((f) => f.id === id);
+
+export async function call(cmd, args) {
   try {
     return await invoke(cmd, args);
   } catch (e) {
     console.error(cmd, e);
-    setProgress(`Hata: ${e}`);
+    toast(`Hata: ${e}`, "error");
     throw e;
   }
 }
 
 // ---------------- Veri ----------------
 
-async function reload() {
-  [state.folders, state.models] = await Promise.all([call("list_folders"), call("list_models")]);
-  for (const id of [...state.selected]) if (!byId(id)) state.selected.delete(id);
+export async function reload() {
+  [S.folders, S.figs] = await Promise.all([call("list_folders"), call("list_figures")]);
+  for (const id of [...S.selected]) if (!byId(id)) S.selected.delete(id);
   renderAll();
-  queueThumbnails();
+  queuePreviews();
 }
 
-async function rescan() {
-  if (!state.folders.length || state.scanning) return;
-  state.scanning = true;
+async function loadSettings() {
+  S.print = ayarlar((await call("get_setting", { key: "print" })) || {});
+}
+
+export async function savePrint(patch) {
+  const cur = (await call("get_setting", { key: "print" })) || {};
+  const next = { ...cur, ...patch };
+  await call("set_setting", { key: "print", value: next });
+  S.print = ayarlar(next);
+}
+
+export async function rescan() {
+  if (!S.folders.length || S.scanning) return;
+  S.scanning = true;
   $("#rescan").disabled = true;
   setProgress("Taranıyor…");
   let s;
   try {
     s = await call("scan_all");
-    const parts = [`${fmtNum(s.total)} model`];
-    if (s.added) parts.push(`${s.added} yeni`);
-    if (s.updated) parts.push(`${s.updated} güncellendi`);
-    if (s.moved) parts.push(`${s.moved} taşınmış bulundu`);
+    const parts = [`${fmtNum(s.total)} kayıt`];
+    if (s.added) parts.push(`${fmtNum(s.added)} yeni`);
+    if (s.moved) parts.push(`${s.moved} taşınmış kayıt eşleşti`);
     if (s.missing) parts.push(`${s.missing} kayıp`);
+    if (s.imported) parts.push(`eski arşivden ${s.imported} kayıt aktarıldı`);
     setProgress("Tarama bitti: " + parts.join(", "));
+  } catch {
+    setProgress("Tarama yarıda kaldı.");
   } finally {
-    state.scanning = false;
+    S.scanning = false;
     $("#rescan").disabled = false;
   }
+  await loadSettings();
   await reload();
   if (s?.unreachable?.length) {
     await message(
-      `Şu klasörlere ulaşılamadı:\n\n${s.unreachable.join("\n")}\n\nDisk takılı değilse takıp "Yeniden tara"ya bas. Takılıysa Sistem Ayarları → Gizlilik ve Güvenlik → Dosyalar ve Klasörler bölümünden STL Arşivi'ne izin ver. Bu klasörlerdeki modellerin durum, etiket ve notları korunuyor.`,
+      `Şu klasörlere ulaşılamadı:\n\n${s.unreachable.join("\n")}\n\nDisk takılı değilse takıp "Yeniden tara"ya bas. Takılıysa Sistem Ayarları → Gizlilik ve Güvenlik → Dosyalar ve Klasörler bölümünden STL Arşivi'ne izin ver. Bu klasörlerdeki kayıtların durum, not ve kapakları korunuyor.`,
       { title: "Klasöre ulaşılamadı", kind: "warning" }
     );
   }
 }
 
 async function addFolders() {
-  const picked = await open({ directory: true, multiple: true, title: "STL klasörü seç" });
+  const picked = await open({ directory: true, multiple: true, title: "Arşiv klasörü seç (ör. harici disk)" });
   if (!picked) return;
   for (const p of [].concat(picked)) await call("add_folder", { path: p });
   await reload();
@@ -92,297 +108,307 @@ async function addFolders() {
 listen("scan-progress", (e) => {
   const { found, folder, current } = e.payload;
   const name = folder.split(/[\\/]/).filter(Boolean).pop();
-  setProgress(`Taranıyor: ${name} — ${fmtNum(found)} STL bulundu${current ? " · " + current : ""}`);
+  setProgress(`Taranıyor: ${name} — ${fmtNum(found)} kayıt${current ? " · " + current : ""}`);
 });
 
-// Tarama sürerken bulunan modelleri arayüze ekle.
 listen("scan-batch", async () => {
-  if (!state.scanning) return;
-  [state.folders, state.models] = await Promise.all([invoke("list_folders"), invoke("list_models")]);
+  if (!S.scanning) return;
+  [S.folders, S.figs] = await Promise.all([invoke("list_folders"), invoke("list_figures")]);
   renderSidebar();
   renderGrid();
 });
 
-function setProgress(t) {
+export function setProgress(t) {
   $("#progress").textContent = t;
 }
 
-// ---------------- Küçük resim kuyruğu ----------------
+// ---------------- Önizlemeler ----------------
+// Görseli olmayan ama STL'si olan figürler için önizleme çizilir. Küçük figürler kendiliğinden,
+// büyükleri "Eksik önizlemeleri çiz" ile (yavaş disklerde yüzlerce MB okumak gerekebilir).
 
-let thumbRunning = false;
-const thumbFailed = new Set();
+const AUTO_LIMIT = 60 * 1048576;
+let previewRunning = false;
+let previewStop = false;
+const previewFailed = new Set();
 
-async function queueThumbnails() {
-  // Tarama sürerken diski ikinci kez okuyarak yavaşlatma; tarama bitince reload() yeniden çağırır.
-  if (thumbRunning || state.scanning) return;
-  thumbRunning = true;
+const needsPreview = (f) => !f.missing && f.stl_count > 0 && !f.images.length && !previewFailed.has(f.id);
+
+async function renderFigurePreview(f) {
+  const files = f.tek ? [] : (await call("get_figure", { id: f.id })).files;
+  const geo = await loadFigure(f, files, { butce: 400 * 1048576, ucgen: 1_500_000 });
+  if (!geo) return;
+  const url = renderPreview(geo);
+  geo.dispose();
+  const path = await invoke("save_preview", { id: f.id, dataUrl: url });
+  for (const x of new Set([f, byId(f.id)])) if (x) Object.assign(x, { has_preview: true, images: [path, ...x.images.filter((i) => !i.includes("/thumbs/"))] });
+  updateCard(byId(f.id) || f);
+}
+
+async function queuePreviews(all = false) {
+  if (previewRunning || S.scanning) return;
+  previewRunning = true;
+  previewStop = false;
+  const bar = $("#preview-bar");
   try {
-    while (!state.scanning) {
-      const todo = state.models.filter((m) => (!m.thumb || !m.measured) && !m.missing && !thumbFailed.has(m.id));
+    for (;;) {
+      if (previewStop || S.scanning) break;
+      const todo = S.figs.filter((f) => needsPreview(f) && (all || f.stl_size <= AUTO_LIMIT));
       if (!todo.length) break;
-      const m = todo[0];
-      setProgress(`Önizleme oluşturuluyor: ${m.name} (${fmtNum(todo.length)} kaldı)`);
+      const f = todo[0];
+      if (all) {
+        bar.hidden = false;
+        $("#preview-text").textContent = `Önizleme çiziliyor: ${f.name} (${fmtNum(todo.length)} kaldı)`;
+      } else setProgress(`Önizleme çiziliyor: ${f.name}`);
       try {
-        const buf = await invoke("read_stl", { id: m.id });
-        const geo = parseStl(buf);
-        await saveDims(m, geo);
-        const url = renderThumbnail(geo);
-        geo.dispose();
-        const t = await invoke("save_thumbnail", { id: m.id, dataUrl: url });
-        // reload() bu arada listeyi yenilemiş olabilir: güncel nesneyi de güncelle.
-        for (const x of new Set([m, byId(m.id)])) if (x) Object.assign(x, { thumb: t.path, thumb_ver: t.ver });
-        updateCard(byId(m.id) || m);
+        await renderFigurePreview(f);
       } catch (e) {
-        console.warn("önizleme başarısız", m.path, e);
-        thumbFailed.add(m.id);
+        console.warn("önizleme", f.rel, e);
+        previewFailed.add(f.id);
       }
       await new Promise((r) => setTimeout(r, 0));
     }
-    if (!state.scanning) setProgress(`${fmtNum(state.models.length)} model`);
   } finally {
-    thumbRunning = false;
+    previewRunning = false;
+    bar.hidden = true;
+    if (!S.scanning) setProgress(summaryText());
+    renderToolbar();
   }
 }
 
-async function saveDims(m, geo) {
-  if (m.measured) return;
-  const dims = geo.userData.dims;
-  await invoke("save_dims", { id: m.id, dims });
-  for (const x of new Set([m, byId(m.id)])) if (x) Object.assign(x, dims, { measured: true });
-}
-
-function updateCard(m) {
-  const card = document.querySelector(`.card[data-id="${m.id}"]`);
-  if (!card) return;
-  if (m.thumb) card.querySelector(".thumb").innerHTML = `<img src="${thumbUrl(m)}" alt="" />`;
-  if (!m.missing) card.querySelector(".sub").textContent = fmtDim(m);
-}
+$("#preview-stop").addEventListener("click", () => (previewStop = true));
 
 // ---------------- Filtre / sıralama ----------------
 
-function filtered() {
-  const f = state.filter;
-  const q = state.q.trim().toLocaleLowerCase("tr");
-  let list = state.models.filter((m) => {
-    if (f.missing && !m.missing) return false;
-    if (f.status && m.status !== f.status) return false;
-    if (f.tag && !m.tags.includes(f.tag)) return false;
-    if (f.folder && m.folder_id !== f.folder) return false;
-    if (q) {
-      const hay = (m.name + " " + m.tags.join(" ") + " " + m.notes).toLocaleLowerCase("tr");
-      if (!q.split(/\s+/).every((w) => hay.includes(w))) return false;
+const hasImage = (f) => f.images.length > 0;
+const onlyArchive = (f) => f.types.arsiv && !["stl", "lys", "chitubox", "dilim", "3mf", "obj"].some((t) => f.types[t]);
+
+const FILTERS = [
+  { key: "gorselli", label: "Görseli olan", test: hasImage, not: "gorselsiz" },
+  { key: "gorselsiz", label: "Görseli olmayan", test: (f) => !hasImage(f), not: "gorselli" },
+  { key: "destekli", label: "Destekli dosyası var", test: (f) => f.destekli },
+  { key: "desteksiz", label: "Desteksiz dosyası var", test: (f) => f.desteksiz },
+  { key: "arsiv", label: "Sadece arşiv (açılmamış)", test: onlyArchive },
+  { key: "notlu", label: "Notu olan", test: (f) => !!f.notes },
+];
+
+function shelfFilter(f) {
+  const [kind, ...rest] = S.shelf.split(":");
+  const v = rest.join(":");
+  if (kind === "kayip") return f.missing;
+  if (f.missing) return false;
+  switch (kind) {
+    case "tum":
+      return !f.parca;
+    case "favori":
+      return f.fav;
+    case "kat":
+      return f.kategori === v;
+    case "seri": {
+      const [k, s] = v.split("\u0001");
+      return f.kategori === k && f.seri === s;
+    }
+    case "durum":
+      return !f.parca && f.status === v;
+    case "etiket":
+      return f.tags.includes(v);
+    case "klasor":
+      return f.folder_id === Number(v);
+  }
+  return true;
+}
+
+export function visible() {
+  const words = trLower(S.q).trim().split(/\s+/).filter(Boolean);
+  const list = S.figs.filter((f) => {
+    if (!shelfFilter(f)) return false;
+    for (const k of S.filters) if (!FILTERS.find((x) => x.key === k).test(f)) return false;
+    if (words.length) {
+      const hay = trLower([f.name, f.seri, f.kategori, katAd(f.kategori), f.notes, f.tags.join(" "), STATUS[f.status]?.label].join(" "));
+      if (!words.every((w) => hay.includes(w)) && !(S.fileHits && S.fileHits.has(f.id))) return false;
     }
     return true;
   });
   const cmp = {
-    added: (a, b) => b.id - a.id,
-    name: (a, b) => a.name.localeCompare(b.name, "tr", { numeric: true }),
-    mtime: (a, b) => b.mtime - a.mtime,
+    name: (a, b) => trCompare(a.seri || "￿", b.seri || "￿") || trCompare(a.name, b.name),
+    recent: (a, b) => b.mtime - a.mtime,
     size: (a, b) => b.size - a.size,
-    status: (a, b) => STATUS[a.status].order - STATUS[b.status].order || a.name.localeCompare(b.name, "tr"),
-  }[state.sort];
+    status: (a, b) => STATUS[b.status].order - STATUS[a.status].order || trCompare(a.name, b.name),
+    added: (a, b) => b.id - a.id,
+  }[S.sort];
   return list.sort(cmp);
 }
 
+const summaryText = () => {
+  const real = S.figs.filter((f) => !f.missing && !f.parca);
+  return `${fmtNum(real.length)} figür, ${fmtSize(real.reduce((t, f) => t + f.size, 0))}`;
+};
+
 // ---------------- Çizim ----------------
 
-function renderAll() {
+export function renderAll() {
   renderSidebar();
+  renderToolbar();
   renderGrid();
-  renderDetail();
+  refreshDetail();
 }
 
-function navItem({ label, count, active, color, action, value, extra = "" }) {
+function navItem({ key, label, count, color, sub = false, extra = "", title = "" }) {
   const dot = color ? `<span class="dot" style="background:${color}"></span>` : "";
-  return `<li class="${active ? "active" : ""}" data-action="${action}" data-value="${esc(value ?? "")}">
+  return `<li class="${S.shelf === key ? "active" : ""}${sub ? " sub" : ""}" data-shelf="${esc(key)}" title="${esc(title)}">
     ${dot}<span class="label">${esc(label)}</span><span class="cnt">${count}</span>${extra}</li>`;
 }
 
-function renderSidebar() {
-  const f = state.filter;
-  const all = state.models;
-  const counts = {};
-  for (const m of all) counts[m.status] = (counts[m.status] || 0) + 1;
-  const missing = all.filter((m) => m.missing).length;
+export function renderSidebar() {
+  const live = S.figs.filter((f) => !f.missing);
+  const figs = live.filter((f) => !f.parca);
+  let h = navItem({ key: "tum", label: "Tüm figürler", count: fmtNum(figs.length) });
+  h += navItem({
+    key: "gelen",
+    label: "Gelen kutusu",
+    count: S.inboxCount || "",
+    extra: S.inboxCount ? '<span class="dot amber"></span>' : "",
+    title: "İndirilenler klasöründeki yeni model dosyaları",
+  });
+  const favs = live.filter((f) => f.fav).length;
+  if (favs) h += navItem({ key: "favori", label: "★ Favoriler", count: favs });
+  const missing = S.figs.filter((f) => f.missing).length;
+  if (missing) h += navItem({ key: "kayip", label: "Kayıp kayıtlar", count: missing, color: "#64748b", title: "Diskte artık bulunamayan kayıtlar" });
+  $("#nav-main").innerHTML = h;
 
-  $("#status-list").innerHTML =
-    navItem({ label: "Tümü", count: all.length, active: !f.status && !f.missing, action: "status", value: "" }) +
-    STATUSES.map((s) =>
-      navItem({ label: s.label, count: counts[s.key] || 0, active: f.status === s.key, color: s.color, action: "status", value: s.key })
-    ).join("") +
-    (missing ? navItem({ label: "Kayıp dosyalar", count: missing, active: f.missing, color: "#64748b", action: "missing" }) : "");
+  // Raflar: kategoriler ve seçili kategorinin serileri
+  const cats = [...new Set(live.map((f) => f.kategori))].sort(katSira);
+  const [kind, val = ""] = S.shelf.split(":");
+  const openCat = kind === "kat" ? val : kind === "seri" ? val.split("\u0001")[0] : null;
+  $("#nav-shelves").innerHTML =
+    cats
+      .map((k) => {
+        const inCat = live.filter((f) => f.kategori === k);
+        let s = navItem({ key: `kat:${k}`, label: katAd(k), count: inCat.length });
+        if (k === openCat && k !== PARCA_KAT) {
+          const series = [...new Set(inCat.map((f) => f.seri).filter(Boolean))].sort(trCompare);
+          for (const sr of series) s += navItem({ key: `seri:${k}\u0001${sr}`, label: sr, count: inCat.filter((f) => f.seri === sr).length, sub: true });
+        }
+        return s;
+      })
+      .join("") || `<li class="hint">Klasör ekleyince kategoriler burada görünür.</li>`;
+
+  const counts = {};
+  for (const f of figs) counts[f.status] = (counts[f.status] || 0) + 1;
+  $("#nav-status").innerHTML = STATUSES.map((s) => navItem({ key: `durum:${s.key}`, label: s.label, count: counts[s.key] || 0, color: s.color })).join("");
 
   const tagCounts = new Map();
-  for (const m of all) for (const t of m.tags) tagCounts.set(t, (tagCounts.get(t) || 0) + 1);
-  const tags = [...tagCounts].sort((a, b) => a[0].localeCompare(b[0], "tr"));
-  $("#tag-list").innerHTML = tags.length
-    ? tags.map(([t, c]) => navItem({ label: "# " + t, count: c, active: f.tag === t, action: "tag", value: t })).join("")
-    : `<li class="hint">Modellere etiket ekleyince burada görünür.</li>`;
+  for (const f of live) for (const t of f.tags) tagCounts.set(t, (tagCounts.get(t) || 0) + 1);
+  $("#nav-tags").innerHTML = tagCounts.size
+    ? [...tagCounts].sort((a, b) => trCompare(a[0], b[0])).map(([t, c]) => navItem({ key: `etiket:${t}`, label: "# " + t, count: c })).join("")
+    : `<li class="hint">Figürlere etiket ekleyince burada görünür.</li>`;
 
-  $("#folder-list").innerHTML = state.folders.length
-    ? state.folders
+  $("#nav-folders").innerHTML = S.folders.length
+    ? S.folders
         .map((fo) =>
           navItem({
+            key: `klasor:${fo.id}`,
             label: fo.path.split(/[\\/]/).filter(Boolean).pop() || fo.path,
-            count: fo.count,
-            active: f.folder === fo.id,
-            action: "folder",
-            value: fo.id,
+            count: fo.reachable ? fo.count : "takılı değil",
+            title: fo.path,
             extra: `<button class="x" data-remove-folder="${fo.id}" title="Klasörü arşivden çıkar">×</button>`,
-          }).replace("<li ", `<li title="${esc(fo.path)}" `)
+          })
         )
         .join("")
     : `<li class="hint">Henüz klasör eklenmedi.</li>`;
 }
 
-function renderGrid() {
-  const list = filtered();
-  $("#count").textContent = `${fmtNum(list.length)} / ${fmtNum(state.models.length)}`;
-  $("#empty").classList.toggle("hidden", state.models.length > 0);
-  $("#forget-missing").classList.toggle("hidden", !state.filter.missing);
-  $("#grid").innerHTML = list
-    .map((m) => {
-      const s = STATUS[m.status];
-      const img = m.thumb ? `<img src="${thumbUrl(m)}" alt="" loading="lazy" />` : `<div class="ph">STL</div>`;
-      return `<div class="card ${state.selected.has(m.id) ? "sel" : ""} ${m.missing ? "missing" : ""}" data-id="${m.id}">
-        <div class="thumb">${img}</div>
-        <span class="pill" style="--c:${s.color}">${s.label}</span>
-        <div class="meta">
-          <div class="name" title="${esc(m.name)}">${esc(m.name)}</div>
-          <div class="sub">${m.missing ? "Dosya bulunamadı" : fmtDim(m)}</div>
-        </div>
-      </div>`;
-    })
-    .join("");
+function renderToolbar() {
+  $("#filters").innerHTML = FILTERS.map(
+    (x) => `<button class="chip-btn${S.filters.has(x.key) ? " on" : ""}" data-filter="${x.key}">${esc(x.label)}</button>`
+  ).join("");
+  $("#sort").value = S.sort;
+  const missingPrev = S.figs.filter((f) => needsPreview(f)).length;
+  $("#btn-previews").textContent = missingPrev ? `Eksik önizlemeleri çiz (${fmtNum(missingPrev)})` : "Eksik önizlemeleri çiz";
+  $("#forget-missing").classList.toggle("hidden", S.shelf !== "kayip");
+  $("#filters").classList.toggle("hidden", S.shelf === "gelen");
 }
 
-// ---- Detay paneli ----
-
-let viewer = null;
-let viewerModelId = null;
-let viewerToken = 0;
-
-function renderDetail() {
-  const panel = $("#detail");
-  const ids = [...state.selected];
-  if (!ids.length) {
-    panel.classList.add("hidden");
-    if (viewer) {
-      viewer.dispose();
-      viewer = null;
-      viewerModelId = null;
-    }
-    panel.innerHTML = "";
-    return;
+function cardImage(f) {
+  if (!f.images.length) {
+    const hint = f.missing ? "Dosya bulunamadı" : f.stl_count ? "STL var, önizleme çizilebilir" : onlyArchive(f) ? "Arşiv dosyası, açılmamış" : "Görsel yok";
+    return `<div class="ph"><b>${esc(basHarf(f.name))}</b><small>${hint}</small></div>`;
   }
-  panel.classList.remove("hidden");
+  return `<img src="${esc(imgSrc(f.images[0]))}" data-i="0" alt="" loading="lazy" />`;
+}
 
-  if (ids.length > 1) {
-    if (viewer) {
-      viewer.dispose();
-      viewer = null;
-      viewerModelId = null;
-    }
-    panel.innerHTML = `
-      <div class="d-head"><h2>${ids.length} model seçili</h2><button class="icon-btn" data-act="close">×</button></div>
-      <div class="d-body">
-        <h4>Durumu değiştir</h4>
-        ${statusButtons(null)}
-        <h4>Etiket ekle</h4>
-        ${tagInput()}
-        <p class="muted small">İpucu: ⌘/Ctrl + tık ile seçime ekle, Shift + tık ile aralık seç.</p>
-      </div>`;
-    return;
-  }
+function chips(f) {
+  const out = [];
+  if (f.h) out.push(`${fmtNum(f.h / 10, 1)} cm`);
+  const types = Object.entries(f.types)
+    .filter(([t]) => !["gorsel", "diger"].includes(t))
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 2)
+    .map(([t, n]) => `${n} ${TYPE_LABEL[t] || t}`);
+  out.push(...types, fmtSize(f.size));
+  return out.map((c) => `<span>${esc(c)}</span>`).join("");
+}
 
-  const m = byId(ids[0]);
-  if (!panel.querySelector(".viewer") || viewerModelId === null) {
-    panel.innerHTML = `
-      <div class="d-head"><h2 class="d-title"></h2><button class="icon-btn" data-act="close">×</button></div>
-      <div class="viewer"><div class="viewer-msg"></div></div>
-      <div class="d-body"></div>`;
-    viewer = new Viewer(panel.querySelector(".viewer"));
-    viewerModelId = -1;
-  }
-  panel.querySelector(".d-title").textContent = m.name;
-  panel.querySelector(".d-title").title = m.name;
-
-  if (viewerModelId !== m.id) {
-    viewerModelId = m.id;
-    loadIntoViewer(m);
-  }
-
-  panel.querySelector(".d-body").innerHTML = `
-    <div class="actions">
-      <button class="btn primary" data-act="open" ${m.missing ? "disabled" : ""}>Dilimleyicide aç</button>
-      <button class="btn" data-act="reveal" ${m.missing ? "disabled" : ""}>${navigator.platform.startsWith("Mac") ? "Finder'da göster" : "Klasörde göster"}</button>
+function card(f) {
+  const s = STATUS[f.status];
+  const badge =
+    f.status !== "yeni"
+      ? `<span class="pill" style="--c:${s.color}">${s.label}</span>`
+      : f.is_tag
+        ? `<span class="pill" style="--c:#7a6a99">${esc(f.is_tag)}</span>`
+        : "";
+  const sub = f.tek ? (f.seri ? `${f.seri} · ${katAd(f.kategori)}` : katAd(f.kategori)) : [f.seri, katAd(f.kategori)].filter(Boolean).join(" · ");
+  return `<div class="card ${S.selected.has(f.id) ? "sel" : ""} ${f.missing ? "missing" : ""}" data-id="${f.id}" tabindex="0">
+    <div class="thumb">${cardImage(f)}</div>
+    ${badge}
+    <button class="star ${f.fav ? "on" : ""}" data-fav="${f.id}" title="Favori">★</button>
+    <div class="meta">
+      <div class="name" title="${esc(f.name)}">${esc(f.name)}</div>
+      <div class="sub">${esc(sub)}</div>
+      <div class="chips">${chips(f)}</div>
     </div>
-
-    <h4>Durum <span class="muted small">${m.status_at ? "· " + esc(m.status_at) : ""}</span></h4>
-    ${statusButtons(m.status)}
-    <details class="log"><summary>Geçmiş</summary><ul id="log-list"><li class="muted">Yükleniyor…</li></ul></details>
-
-    <h4>Etiketler</h4>
-    <div class="chips">${m.tags.map((t) => `<span class="chip">${esc(t)}<button data-untag="${esc(t)}">×</button></span>`).join("")}</div>
-    ${tagInput()}
-
-    <h4>Notlar</h4>
-    <textarea id="notes" rows="4" placeholder="Filament, renk, fiyat, müşteri…">${esc(m.notes)}</textarea>
-
-    <h4>Bilgi</h4>
-    <table class="info">
-      <tr><td>Boyut</td><td>${fmtDim(m)}</td></tr>
-      <tr><td>Üçgen</td><td>${fmtNum(m.triangles)}</td></tr>
-      <tr><td>Dosya</td><td>${fmtSize(m.size)}</td></tr>
-      <tr><td>Eklendi</td><td>${esc(m.added_at)}</td></tr>
-      <tr><td>Konum</td><td class="path">${esc(m.path)}</td></tr>
-    </table>`;
-
-  call("status_log", { id: m.id }).then((log) => {
-    const ul = document.getElementById("log-list");
-    if (!ul) return;
-    ul.innerHTML = log.length
-      ? log.map((l) => `<li><span class="dot" style="background:${STATUS[l.status]?.color}"></span>${STATUS[l.status]?.label ?? l.status} <span class="muted">${esc(l.at)}</span></li>`).join("")
-      : `<li class="muted">Henüz durum değişikliği yok.</li>`;
-  });
+  </div>`;
 }
 
-function statusButtons(current) {
-  return `<div class="steps">${STATUSES.map(
-    (s) => `<button class="step ${current === s.key ? "on" : ""}" style="--c:${s.color}" data-status="${s.key}">${s.label}</button>`
-  ).join("")}</div>`;
-}
-
-function tagInput() {
-  const all = [...new Set(state.models.flatMap((m) => m.tags))].sort((a, b) => a.localeCompare(b, "tr"));
-  return `<input id="tag-input" list="tag-options" placeholder="Etiket yaz, Enter'a bas" autocomplete="off" />
-    <datalist id="tag-options">${all.map((t) => `<option value="${esc(t)}">`).join("")}</datalist>`;
-}
-
-async function loadIntoViewer(m) {
-  const token = ++viewerToken;
-  const msg = $("#detail .viewer-msg");
-  viewer.clear();
-  if (m.missing) {
-    msg.textContent = "Dosya bulunamadı";
-    return;
-  }
-  msg.textContent = "Yükleniyor…";
-  try {
-    const buf = await invoke("read_stl", { id: m.id });
-    if (token !== viewerToken || !viewer) return;
-    const geo = parseStl(buf);
-    viewer.show(geo);
-    msg.textContent = "";
-    if (!m.measured) {
-      await saveDims(m, geo);
-      updateCard(byId(m.id) || m);
-      if (viewerModelId === m.id) renderDetail();
-    }
-  } catch (e) {
-    if (token === viewerToken) msg.textContent = "Model açılamadı";
+export function renderGrid() {
+  const grid = $("#grid");
+  if (S.shelf === "gelen") return openInbox();
+  const list = visible();
+  $("#count").textContent = `${fmtNum(list.length)} kayıt, ${fmtSize(list.reduce((t, f) => t + f.size, 0))}`;
+  $("#empty").classList.toggle("hidden", S.folders.length > 0);
+  const [kind] = S.shelf.split(":");
+  if (kind === "kat" && S.sort === "name" && list.some((f) => f.seri)) {
+    const groups = new Map();
+    for (const f of list) groups.set(f.seri || "", (groups.get(f.seri || "") || []).concat([f]));
+    const keys = [...groups.keys()].sort((a, b) => (!a ? 1 : !b ? -1 : trCompare(a, b)));
+    grid.innerHTML = keys
+      .map((k) => `<h3 class="group">${esc(k || "Diğerleri")} <span>${groups.get(k).length}</span></h3>${groups.get(k).map(card).join("")}`)
+      .join("");
+  } else {
+    grid.innerHTML = list.length ? list.map(card).join("") : S.folders.length ? `<div class="none">Bu görünümde kayıt yok.</div>` : "";
   }
 }
+
+export function updateCard(f) {
+  const el = document.querySelector(`.card[data-id="${f.id}"]`);
+  if (!el) return;
+  el.outerHTML = card(f);
+}
+
+// Görsel yüklenemezse sıradaki adaya geç, hiçbiri yoksa baş harfler.
+document.addEventListener(
+  "error",
+  (e) => {
+    const img = e.target;
+    if (img.tagName !== "IMG" || !img.closest(".card")) return;
+    const f = byId(Number(img.closest(".card").dataset.id));
+    const i = Number(img.dataset.i) + 1;
+    if (f && i < f.images.length) {
+      img.dataset.i = i;
+      img.src = imgSrc(f.images[i]);
+    } else if (f) img.parentElement.innerHTML = `<div class="ph"><b>${esc(basHarf(f.name))}</b><small>Görsel açılamadı</small></div>`;
+  },
+  true
+);
 
 // ---------------- Olaylar ----------------
 
@@ -390,122 +416,115 @@ $("#sidebar").addEventListener("click", async (e) => {
   const rm = e.target.closest("[data-remove-folder]");
   if (rm) {
     e.stopPropagation();
-    const fo = state.folders.find((f) => f.id === Number(rm.dataset.removeFolder));
+    const fo = S.folders.find((f) => f.id === Number(rm.dataset.removeFolder));
     const ok = await confirm(
-      `"${fo.path}" klasörü arşivden çıkarılsın mı?\n\nDosyalar silinmez; ama bu klasördeki ${fo.count} modelin durum, etiket ve notları arşivden kaldırılır.`,
+      `"${fo.path}" klasörü arşivden çıkarılsın mı?\n\nDosyalar silinmez; ama bu klasördeki kayıtların durum, not, etiket ve kapakları arşivden kaldırılır.`,
       { title: "Klasörü çıkar", kind: "warning", okLabel: "Çıkar", cancelLabel: "Vazgeç" }
     );
     if (!ok) return;
-    if (state.filter.folder === fo.id) state.filter.folder = null;
+    if (S.shelf === `klasor:${fo.id}`) S.shelf = "tum";
     await call("remove_folder", { id: fo.id });
     return reload();
   }
-  const li = e.target.closest("li[data-action]");
+  const li = e.target.closest("li[data-shelf]");
   if (!li) return;
-  const f = state.filter;
-  const v = li.dataset.value;
-  switch (li.dataset.action) {
-    case "status":
-      f.missing = false;
-      f.status = v || null;
-      break;
-    case "missing":
-      f.missing = !f.missing;
-      f.status = null;
-      break;
-    case "tag":
-      f.tag = f.tag === v ? null : v;
-      break;
-    case "folder":
-      f.folder = f.folder === Number(v) ? null : Number(v);
-      break;
-  }
+  S.shelf = li.dataset.shelf;
+  saveView();
   renderSidebar();
+  renderToolbar();
+  renderGrid();
+  $("#grid").scrollTop = 0;
+});
+
+$("#filters").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-filter]");
+  if (!b) return;
+  const k = b.dataset.filter;
+  if (S.filters.has(k)) S.filters.delete(k);
+  else {
+    S.filters.add(k);
+    const not = FILTERS.find((x) => x.key === k).not;
+    if (not) S.filters.delete(not);
+  }
+  renderToolbar();
+  renderGrid();
+});
+
+const searchFiles = debounce(async (q) => {
+  S.fileHits = q.trim().length >= 3 ? new Set(await invoke("search_files", { q: q.trim() }).catch(() => [])) : null;
+  if (S.q === q) renderGrid();
+}, 250);
+
+$("#search").addEventListener(
+  "input",
+  debounce((e) => {
+    S.q = e.target.value;
+    renderGrid();
+    searchFiles(S.q);
+  }, 120)
+);
+$("#sort").addEventListener("change", (e) => {
+  S.sort = e.target.value;
+  saveView();
   renderGrid();
 });
 
 $("#grid").addEventListener("click", (e) => {
-  const card = e.target.closest(".card");
-  if (!card) return;
-  const id = Number(card.dataset.id);
+  const star = e.target.closest("[data-fav]");
+  if (star) {
+    e.stopPropagation();
+    return toggleFav([Number(star.dataset.fav)]);
+  }
+  const el = e.target.closest(".card");
+  if (!el) return;
+  const id = Number(el.dataset.id);
   if (e.metaKey || e.ctrlKey) {
-    state.selected.has(id) ? state.selected.delete(id) : state.selected.add(id);
-  } else if (e.shiftKey && state.lastClicked != null) {
-    const ids = filtered().map((m) => m.id);
-    const [a, b] = [ids.indexOf(state.lastClicked), ids.indexOf(id)].sort((x, y) => x - y);
-    if (a >= 0) ids.slice(a, b + 1).forEach((x) => state.selected.add(x));
+    S.selected.has(id) ? S.selected.delete(id) : S.selected.add(id);
+  } else if (e.shiftKey && S.lastClicked != null) {
+    const ids = visible().map((f) => f.id);
+    const [a, b] = [ids.indexOf(S.lastClicked), ids.indexOf(id)].sort((x, y) => x - y);
+    if (a >= 0) ids.slice(a, b + 1).forEach((x) => S.selected.add(x));
   } else {
-    state.selected = new Set([id]);
+    S.selected = new Set([id]);
   }
-  state.lastClicked = id;
-  document.querySelectorAll(".card").forEach((c) => c.classList.toggle("sel", state.selected.has(Number(c.dataset.id))));
-  renderDetail();
+  S.lastClicked = id;
+  $$(".card").forEach((c) => c.classList.toggle("sel", S.selected.has(Number(c.dataset.id))));
+  if (S.selected.size === 1) openDetail(id);
+  else refreshDetail();
 });
 
-$("#grid").addEventListener("dblclick", (e) => {
-  const card = e.target.closest(".card");
-  if (card) call("open_file", { id: Number(card.dataset.id) });
-});
-
-$("#detail").addEventListener("click", async (e) => {
-  const ids = [...state.selected];
-  const t = e.target;
-  if (t.closest("[data-act=close]")) {
-    state.selected.clear();
-    document.querySelectorAll(".card.sel").forEach((c) => c.classList.remove("sel"));
-    return renderDetail();
-  }
-  if (t.closest("[data-act=open]")) return call("open_file", { id: ids[0] });
-  if (t.closest("[data-act=reveal]")) return call("reveal_file", { id: ids[0] });
-
-  const st = t.closest("[data-status]");
-  if (st) {
-    await call("set_status", { ids, status: st.dataset.status });
-    return reload();
-  }
-  const un = t.closest("[data-untag]");
-  if (un) {
-    await call("remove_tag", { id: ids[0], name: un.dataset.untag });
-    return reload();
+$("#grid").addEventListener("keydown", (e) => {
+  if ((e.key === "Enter" || e.key === " ") && e.target.classList.contains("card")) {
+    e.preventDefault();
+    const id = Number(e.target.dataset.id);
+    S.selected = new Set([id]);
+    openDetail(id);
   }
 });
 
-$("#detail").addEventListener("keydown", async (e) => {
-  if (e.target.id === "tag-input" && e.key === "Enter") {
-    const name = e.target.value.trim();
-    if (!name) return;
-    await call("add_tag", { ids: [...state.selected], name });
-    await reload();
-    document.getElementById("tag-input")?.focus();
+export async function toggleFav(ids) {
+  const fav = !ids.every((id) => byId(id)?.fav);
+  await call("set_fav", { ids, fav });
+  for (const id of ids) {
+    const f = byId(id);
+    if (f) {
+      f.fav = fav;
+      updateCard(f);
+    }
   }
-});
+  renderSidebar();
+  refreshDetail();
+}
 
-$("#detail").addEventListener(
-  "blur",
-  async (e) => {
-    if (e.target.id !== "notes") return;
-    const m = byId([...state.selected][0]);
-    if (!m || m.notes === e.target.value) return;
-    m.notes = e.target.value;
-    await call("set_notes", { id: m.id, notes: m.notes });
-  },
-  true
-);
-
-$("#search").addEventListener("input", (e) => {
-  state.q = e.target.value;
-  renderGrid();
-});
-$("#sort").addEventListener("change", (e) => {
-  state.sort = e.target.value;
-  renderGrid();
-});
 $("#add-folder").addEventListener("click", addFolders);
 $("#empty-add").addEventListener("click", addFolders);
 $("#rescan").addEventListener("click", rescan);
+$("#btn-previews").addEventListener("click", () => queuePreviews(true));
+$("#btn-csv").addEventListener("click", exportCsv);
+$("#btn-settings").addEventListener("click", () => openSettings());
 $("#forget-missing").addEventListener("click", async () => {
-  const n = state.models.filter((m) => m.missing).length;
-  const ok = await confirm(`Bulunamayan ${n} model arşivden silinsin mi? (Durum, etiket ve notları da silinir.)`, {
+  const n = S.figs.filter((f) => f.missing).length;
+  const ok = await confirm(`Bulunamayan ${n} kayıt arşivden silinsin mi? (Durum, not ve etiketleri de silinir.)`, {
     title: "Kayıpları temizle",
     kind: "warning",
     okLabel: "Sil",
@@ -513,24 +532,100 @@ $("#forget-missing").addEventListener("click", async () => {
   });
   if (!ok) return;
   await call("forget_missing");
-  state.filter.missing = false;
+  S.shelf = "tum";
   reload();
 });
 
 document.addEventListener("keydown", (e) => {
-  if ((e.metaKey || e.ctrlKey) && e.key === "f") {
+  const typing = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName);
+  if (((e.metaKey || e.ctrlKey) && e.key === "f") || (e.key === "/" && !typing)) {
     e.preventDefault();
     $("#search").focus();
   }
-  if (e.key === "Escape" && document.activeElement?.tagName !== "INPUT" && state.selected.size) {
-    state.selected.clear();
-    renderGrid();
-    renderDetail();
+  if (e.key === "Escape" && !typing && !document.querySelector("dialog[open], .overlay:not([hidden])")) {
+    if (detailId() != null || S.selected.size) closeDetail();
   }
 });
 
-// Açılışta: listeyi göster, sonra klasörleri arka planda tazele.
-reload().then(() => {
-  if (state.folders.length) rescan();
-});
+// ---------------- CSV ----------------
 
+async function exportCsv() {
+  const list = visible();
+  const path = await save({ title: "Listeyi kaydet", defaultPath: "stl-arsivi.csv", filters: [{ name: "CSV", extensions: ["csv"] }] });
+  if (!path) return;
+  const q = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  const rows = [["Ad", "Kategori", "Seri", "Durum", "Favori", "Etiketler", "Boyut (MB)", "Dosya sayısı", "STL", "Lychee", "Chitubox", "Arşiv", "Destekli", "Desteksiz", "Boy (cm)", "Reçine (ml)", "Not", "Konum"]];
+  for (const f of list)
+    rows.push([
+      f.name,
+      katAd(f.kategori),
+      f.seri,
+      STATUS[f.status].label,
+      f.fav ? "Evet" : "",
+      f.tags.join(", "),
+      fmtNum(f.size / 1048576, 1),
+      f.file_count,
+      f.types.stl || 0,
+      f.types.lys || 0,
+      f.types.chitubox || 0,
+      f.types.arsiv || 0,
+      f.destekli ? "Evet" : "",
+      f.desteksiz ? "Evet" : "",
+      f.h ? fmtNum(f.h / 10, 1) : "",
+      f.ml ? fmtNum(f.ml, 0) : "",
+      f.notes,
+      f.rel,
+    ]);
+  // Türkçe Excel ';' ayırıcı ve BOM bekler.
+  const text = "﻿" + rows.map((r) => r.map(q).join(";")).join("\r\n");
+  await call("write_text", { path, content: text });
+  toast(`${fmtNum(list.length)} kayıt kaydedildi`);
+}
+
+// ---------------- Baskı ayarları ----------------
+
+export function openSettings(after) {
+  const d = $("#settings");
+  const f = $("#settings-form");
+  const a = S.print;
+  const sel = f.yazici;
+  sel.innerHTML =
+    YAZICILAR.map((y) => `<option${y.ad === a.yazici ? " selected" : ""}>${esc(y.ad)}</option>`).join("") +
+    `<option${YAZICILAR.some((y) => y.ad === a.yazici) ? "" : " selected"}>Diğer (ölçüleri kendim gireceğim)</option>`;
+  for (const k of ["fiyat", "yogunluk", "doluluk", "duvar", "destek", "x", "y", "z"]) f[k].value = a[k];
+  sel.onchange = () => {
+    const y = YAZICILAR.find((v) => v.ad === sel.value);
+    if (y) [f.x.value, f.y.value, f.z.value] = [y.x, y.y, y.z];
+  };
+  d.onclose = async () => {
+    if (d.returnValue !== "kaydet") return;
+    await savePrint({
+      fiyat: +f.fiyat.value,
+      yogunluk: +f.yogunluk.value,
+      doluluk: Math.max(0, Math.min(100, +f.doluluk.value)),
+      duvar: +f.duvar.value,
+      destek: +f.destek.value,
+      x: +f.x.value,
+      y: +f.y.value,
+      z: +f.z.value,
+      yazici: sel.value,
+    });
+    toast("Ayarlar kaydedildi");
+    after?.();
+  };
+  d.returnValue = "";
+  d.showModal();
+}
+
+// ---------------- Başlangıç ----------------
+
+(async () => {
+  await loadSettings();
+  await reload();
+  refreshInboxCount();
+  setInterval(() => !document.hidden && refreshInboxCount(), 60_000);
+  if (S.folders.length) rescan();
+  else setProgress("Başlamak için arşiv klasörünü ekle.");
+})();
+
+export { stlListesi };

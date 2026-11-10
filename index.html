@@ -10,23 +10,23 @@
     <div id="app">
       <aside id="sidebar">
         <div class="brand">STL Arşivi</div>
+        <ul id="nav-main" class="nav"></ul>
 
         <section>
-          <h3>Durum</h3>
-          <ul id="status-list" class="nav"></ul>
+          <h3>Raflar</h3>
+          <ul id="nav-shelves" class="nav"></ul>
         </section>
-
+        <section>
+          <h3>Baskı durumu</h3>
+          <ul id="nav-status" class="nav"></ul>
+        </section>
         <section>
           <h3>Etiketler</h3>
-          <ul id="tag-list" class="nav"></ul>
+          <ul id="nav-tags" class="nav"></ul>
         </section>
-
         <section>
-          <h3>
-            Klasörler
-            <button id="add-folder" class="icon-btn" title="Klasör ekle">+</button>
-          </h3>
-          <ul id="folder-list" class="nav"></ul>
+          <h3>Klasörler <button id="add-folder" class="icon-btn" title="Klasör ekle">+</button></h3>
+          <ul id="nav-folders" class="nav"></ul>
         </section>
 
         <div class="sidebar-foot">
@@ -36,27 +36,102 @@
 
       <main id="main">
         <header id="toolbar">
-          <input id="search" type="search" placeholder="Ara: ad, etiket, not…" autocomplete="off" />
-          <select id="sort">
-            <option value="added">Eklenme (yeni)</option>
-            <option value="name">Ad (A-Z)</option>
-            <option value="mtime">Değiştirilme</option>
-            <option value="size">Dosya boyutu</option>
-            <option value="status">Durum</option>
-          </select>
-          <span id="count" class="muted"></span>
-          <button id="forget-missing" class="btn danger hidden">Kayıpları arşivden sil</button>
+          <div class="row">
+            <input id="search" type="search" placeholder="Ara: ad, seri, not, etiket, dosya adı…  ( / )" autocomplete="off" />
+            <select id="sort" title="Sırala">
+              <option value="name">Ada göre</option>
+              <option value="recent">En son değişen</option>
+              <option value="size">Boyuta göre</option>
+              <option value="status">Duruma göre</option>
+              <option value="added">Eklenme sırası</option>
+            </select>
+            <span id="count" class="muted"></span>
+            <span class="spacer"></span>
+            <button id="btn-previews" class="btn small">Eksik önizlemeleri çiz</button>
+            <button id="btn-csv" class="btn small" title="Görünen listeyi Excel için kaydet">Listeyi indir</button>
+            <button id="btn-settings" class="btn small">Baskı ayarları</button>
+            <button id="forget-missing" class="btn small danger hidden">Kayıpları arşivden sil</button>
+          </div>
+          <div id="filters" class="row filters"></div>
         </header>
+        <div id="preview-bar" class="preview-bar" hidden>
+          <span id="preview-text"></span><button id="preview-stop" class="btn small">Durdur</button>
+        </div>
         <div id="grid"></div>
         <div id="empty" class="empty hidden">
-          <p>Henüz model yok.</p>
-          <button id="empty-add" class="btn primary">STL klasörü ekle</button>
+          <p>Henüz arşiv klasörü yok.</p>
+          <p class="muted small">Figür klasörlerinin bulunduğu diski ya da klasörü seç (ör. harici disk). Klasördeki her alt klasör bir raf olur.</p>
+          <button id="empty-add" class="btn primary">Arşiv klasörü ekle</button>
         </div>
         <footer id="statusbar"><span id="progress"></span></footer>
       </main>
 
       <aside id="detail" class="hidden"></aside>
     </div>
+
+    <!-- 3D görüntüleyici -->
+    <div id="viewer" class="overlay" hidden>
+      <div class="v-head">
+        <b id="v-title"></b><span id="v-msg" class="muted"></span>
+        <span class="spacer"></span>
+        <button id="v-axis" class="btn small" title="Model yatık görünüyorsa">Dik çevir</button>
+        <button id="v-save" class="btn small primary" title="Bu açıyı kartın önizlemesi yap">Önizleme yap</button>
+        <button id="v-close" class="icon-btn" title="Kapat (Esc)">×</button>
+      </div>
+      <div id="v-canvas"></div>
+    </div>
+
+    <!-- Kapak seçimi -->
+    <div id="cover" class="overlay modal" hidden>
+      <div class="sheet">
+        <div class="k-head"><b>Kapak: <span id="k-name"></span></b><button class="icon-btn" data-close>×</button></div>
+        <div class="tabs">
+          <button data-tab="folder">Klasördekiler</button>
+          <button data-tab="search">İnternette ara</button>
+          <button data-tab="computer">Bilgisayardan</button>
+        </div>
+        <div data-pane="folder"><div id="k-folder" class="tiles"></div></div>
+        <div data-pane="search" hidden>
+          <div class="row"><input id="k-query" type="search" /><button id="k-go" class="btn primary">Ara</button></div>
+          <div id="k-results" class="tiles"></div>
+        </div>
+        <div data-pane="computer" hidden>
+          <div id="k-drop" class="drop">
+            <p>Görseli buraya sürükle ya da <a href="#" id="k-pick">dosya seç</a>.</p>
+            <p class="muted small">Kopyaladığın bir görseli ya da görsel adresini ⌘V / Ctrl+V ile de yapıştırabilirsin.</p>
+            <input id="k-file" type="file" accept="image/*" hidden />
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Baskı ayarları -->
+    <dialog id="settings">
+      <form id="settings-form" method="dialog">
+        <h3>Baskı ayarları</h3>
+        <label>Yazıcı<select name="yazici"></select></label>
+        <div class="grid3">
+          <label>Tabla X (mm)<input name="x" type="number" step="0.01" /></label>
+          <label>Tabla Y (mm)<input name="y" type="number" step="0.01" /></label>
+          <label>Yükseklik Z (mm)<input name="z" type="number" step="0.01" /></label>
+        </div>
+        <div class="grid3">
+          <label>Reçine fiyatı (₺/kg)<input name="fiyat" type="number" step="1" /></label>
+          <label>Yoğunluk (g/ml)<input name="yogunluk" type="number" step="0.01" /></label>
+          <label>Destek/fire payı (%)<input name="destek" type="number" step="1" /></label>
+        </div>
+        <div class="grid3">
+          <label>Doluluk (%)<input name="doluluk" type="number" step="5" min="0" max="100" /></label>
+          <label>Duvar kalınlığı (mm)<input name="duvar" type="number" step="0.5" min="0.2" /></label>
+        </div>
+        <div class="actions end">
+          <button class="btn" value="iptal">Vazgeç</button>
+          <button class="btn primary" value="kaydet">Kaydet</button>
+        </div>
+      </form>
+    </dialog>
+
+    <div id="toast" class="toast"></div>
     <script type="module" src="/src/main.js"></script>
   </body>
 </html>
