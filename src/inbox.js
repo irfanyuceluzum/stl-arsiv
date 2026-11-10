@@ -60,6 +60,8 @@ function draw() {
         <a href="#" data-ib="refresh">Yeniden bak</a>${IB.data?.ignored ? `<a href="#" data-ib="restore">Yoksayılan ${IB.data.ignored} öğeyi geri getir</a>` : ""}</div>`;
   if (IB.error) h += `<div class="none"><h3>İndirilenler klasörü okunamadı</h3><p>${esc(IB.error)}</p></div>`;
   else if (!S.folders.length) h += `<div class="none"><p>Önce bir arşiv klasörü ekle.</p></div>`;
+  if (S.folders.some((r) => r.reachable && !r.writable))
+    h += `<p class="note">Arşiv diski salt okunur bağlı (macOS NTFS diskleri yalnızca okuyabilir), bu yüzden dosyalar Mac'ten o diske taşınamaz. Windows'ta ya da exFAT biçimli bir diskte yerleştirme çalışır.</p>`;
   else if (!IB.data.items.length)
     h += `<div class="none"><h3>Gelen kutusu boş</h3><p>İndirilenler klasörüne yeni bir STL, 3MF ya da model arşivi indirdiğinde burada görünür; tek tuşla doğru rafa yerleştirebilirsin.</p></div>`;
   else {
@@ -81,7 +83,7 @@ function draw() {
             <label>Klasör adı<input type="text" data-k="name" value="${esc(o.ad)}" list="ib-names-${i}" placeholder="${d.folder ? "Figür adı" : "Boşsa rafa doğrudan konur"}"><datalist id="ib-names-${i}">${names.map((n) => `<option value="${esc(n)}">`).join("")}</datalist></label>
             ${d.archive ? `<label class="check"><input type="checkbox" data-k="extract" ${d.inner_3d !== 0 ? "checked" : ""}> Arşivi aç</label>` : ""}
           </div>
-          <div class="ib-actions"><button class="btn primary" data-ib="place">Yerleştir</button><button class="btn" data-ib="ignore">Yoksay</button></div>
+          <div class="ib-actions"><button class="btn primary" data-ib="place" ${S.folders.find((r) => r.id === root)?.writable ? "" : 'disabled title="Arşiv diski salt okunur"'}>Yerleştir</button><button class="btn" data-ib="ignore">Yoksay</button></div>
         </div>`;
       })
       .join("");

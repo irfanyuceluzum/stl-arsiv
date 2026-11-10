@@ -1,6 +1,7 @@
 // Figür detay paneli: görseller, durum, bilgiler, baskı hesabı, etiket/not, dosyalar; 3D görüntüleyici.
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { confirm } from "@tauri-apps/plugin-dialog";
 import { $, $$, esc, fmtNum, fmtSize, imgSrc, STATUSES, STATUS, TYPE_LABEL, toast, trCompare } from "./util.js";
 import { katAd, stlListesi, stlSec, olcuDurumu, malzeme, sigarMi } from "./rules.js";
 import { loadFigure, Viewer } from "./viewer.js";
@@ -102,6 +103,8 @@ function render() {
   const s = STATUS[f.status];
   const hasStl = f.stl_count > 0;
   const where = [katAd(f.kategori), f.seri, f.is_tag].filter(Boolean).join(" / ");
+  const folder = S.folders.find((x) => x.id === f.folder_id);
+  const readOnly = folder && folder.reachable && !folder.writable;
   const content = Object.entries(f.types)
     .sort((a, b) => b[1] - a[1])
     .map(([t, n]) => `${TYPE_LABEL[t] || t} ${n}`)
@@ -127,7 +130,9 @@ function render() {
         <button class="btn" data-act="view3d" ${hasStl && !f.missing ? "" : "disabled"}>3D görüntüle</button>
         <button class="btn" data-act="preview" ${hasStl && !f.missing ? "" : "disabled"}>Önizleme çiz</button>
         <button class="btn" data-act="reveal" ${f.missing ? "disabled" : ""}>${navigator.platform.startsWith("Mac") ? "Finder'da aç" : "Klasörü aç"}</button>
+        <button class="btn danger" data-act="delete" ${f.missing || readOnly ? "disabled" : ""} title="${readOnly ? "Disk salt okunur" : "Çöp Sepeti'ne taşı"}">Sil</button>
       </div>
+      ${readOnly ? `<p class="note small">Bu disk salt okunur bağlı (macOS NTFS diskleri yalnızca okuyabilir); silme ve yerleştirme yapılamaz. Windows'ta, NTFS yazma sürücüsüyle ya da exFAT biçimli bir diskte çalışır.</p>` : ""}
 
       <h4>Durum <span class="muted small">${f.status_at ? "· " + esc(f.status_at) : ""}</span></h4>
       ${statusButtons(f.status)}
@@ -347,6 +352,33 @@ $("#v-save").addEventListener("click", async () => {
   toast("Önizleme kaydedildi");
 });
 
+// ---------------- Silme ----------------
+
+async function deleteFigure(f) {
+  const bin = navigator.platform.startsWith("Mac") ? "Çöp Sepeti'ne" : "Geri Dönüşüm Kutusu'na";
+  const what = f.tek ? "dosya" : `klasör (${fmtNum(f.file_count)} dosya)`;
+  const ok = await confirm(
+    `“${f.name}” silinsin mi?\n\n${detail?.path || f.rel}\n${what}, ${fmtSize(f.size)}\n\n${bin} taşınır; oradan geri alabilirsin.${navigator.platform.startsWith("Mac") ? "" : " (Çıkarılabilir USB belleklerde Windows dosyayı kalıcı silebilir.)"} Bu kaydın durum, not, etiket ve kapak bilgileri arşivden kaldırılır.`,
+    { title: "Figürü sil", kind: "warning", okLabel: "Sil", cancelLabel: "Vazgeç" }
+  );
+  if (!ok) return;
+  try {
+    await invoke("delete_figure", { id: f.id });
+  } catch (e) {
+    toast(String(e), "error");
+    return reload();
+  }
+  const ids = visible().map((x) => x.id);
+  const next = ids[ids.indexOf(f.id) + 1] ?? ids[ids.indexOf(f.id) - 1];
+  closeDetail();
+  await reload();
+  toast(`“${f.name}” ${bin} taşındı`);
+  if (next != null && byId(next)) {
+    S.selected = new Set([next]);
+    openDetail(next);
+  }
+}
+
 // ---------------- Olaylar ----------------
 
 const panel = $("#detail");
@@ -376,6 +408,8 @@ panel.addEventListener("click", async (e) => {
       return open3d(f);
     case "reveal":
       return call("reveal_file", { id: f.id, inner: "" });
+    case "delete":
+      return deleteFigure(f);
     case "copy":
       await navigator.clipboard.writeText(detail?.path || f.rel);
       return toast("Konum kopyalandı");

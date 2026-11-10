@@ -25,6 +25,33 @@ struct AppState {
     thumbs: PathBuf,
     /// Bilgisayardan ya da internetten eklenen kapaklar (arşiv diski salt okunur olabilir).
     covers: PathBuf,
+    /// Arşiv klasörüne yazılabiliyor mu (macOS NTFS diskleri salt okunur bağlar). Taramada güncellenir.
+    writable: Mutex<HashMap<String, bool>>,
+}
+
+const READ_ONLY_MSG: &str = "Bu disk salt okunur: macOS NTFS biçimli diskleri yalnızca okuyabilir. \
+Silme ve yerleştirme için diski Windows'ta kullan, Mac'e NTFS yazma sürücüsü kur ya da diski exFAT'a çevir.";
+
+/// Klasöre gerçekten yazılabildiğini küçük bir deneme dosyasıyla sınar.
+fn probe_writable(root: &Path) -> bool {
+    let p = root.join(".stl-arsiv-yazma-testi");
+    match fs::write(&p, b"") {
+        Ok(()) => {
+            let _ = fs::remove_file(&p);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+fn is_writable(state: &AppState, root: &Path) -> bool {
+    let key = root.display().to_string();
+    if let Some(w) = state.writable.lock().unwrap().get(&key) {
+        return *w;
+    }
+    let w = probe_writable(root);
+    state.writable.lock().unwrap().insert(key, w);
+    w
 }
 
 type Res<T> = Result<T, String>;
@@ -198,6 +225,7 @@ struct Folder {
     path: String,
     count: i64,
     reachable: bool,
+    writable: bool,
 }
 
 #[tauri::command]
@@ -206,13 +234,21 @@ fn list_folders(state: State<AppState>) -> Res<Vec<Folder>> {
     let mut st = db
         .prepare("SELECT f.id, f.path, (SELECT COUNT(*) FROM figures g WHERE g.folder_id=f.id AND g.missing=0) FROM folders f ORDER BY f.path")
         .map_err(err)?;
-    let rows = st
-        .query_map([], |r| {
-            let path: String = r.get(1)?;
-            Ok(Folder { id: r.get(0)?, reachable: Path::new(&path).is_dir(), path, count: r.get(2)? })
-        })
+    let rows: Vec<(i64, String, i64)> = st
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .map_err(err)?
+        .collect::<Result<_, _>>()
         .map_err(err)?;
-    rows.collect::<Result<_, _>>().map_err(err)
+    drop(st);
+    drop(db);
+    Ok(rows
+        .into_iter()
+        .map(|(id, path, count)| {
+            let reachable = Path::new(&path).is_dir();
+            let writable = reachable && is_writable(&state, Path::new(&path));
+            Folder { id, path, count, reachable, writable }
+        })
+        .collect())
 }
 
 #[tauri::command]
@@ -451,6 +487,7 @@ fn scan_blocking(app: &AppHandle) -> Res<ScanSummary> {
             continue;
         }
         let _ = app.asset_protocol_scope().allow_directory(&root, true);
+        state.writable.lock().unwrap().insert(root_s.clone(), probe_writable(&root));
         let legacy = catalog::legacy_previews(&root);
         let scanner = catalog::Scanner { root: &root, skip: read_skip_list(&root) };
         let found = std::cell::Cell::new(0usize);
@@ -771,6 +808,44 @@ fn search_files(state: State<AppState>, q: String) -> Res<Vec<i64>> {
     Ok(rows.filter_map(Result::ok).filter(|(_, f)| f.to_lowercase().contains(&q)).map(|(id, _)| id).collect())
 }
 
+/// Figürü (klasörü ya da tek dosyayı) Çöp Sepeti'ne / Geri Dönüşüm Kutusu'na taşır ve arşivden çıkarır.
+#[tauri::command]
+fn delete_figure(state: State<AppState>, id: i64) -> Res<()> {
+    let (loc, cover) = {
+        let db = state.db.lock().unwrap();
+        let cover: String = db.query_row("SELECT cover FROM figures WHERE id=?", [id], |r| r.get(0)).map_err(err)?;
+        (fig_loc(&db, id)?, cover)
+    };
+    if loc.rel.is_empty() || loc.rel.split('/').next() == Some("_arsiv") {
+        return Err("Bu kayıt silinemez".into());
+    }
+    let path = fig_path(&loc, "")?;
+    if !path.exists() {
+        return Err("Dosya diskte bulunamadı (disk takılı mı?)".into());
+    }
+    if !probe_writable(&loc.root) {
+        state.writable.lock().unwrap().insert(loc.root.display().to_string(), false);
+        return Err(READ_ONLY_MSG.into());
+    }
+    let mut ctx = trash::TrashContext::default();
+    #[cfg(target_os = "macos")]
+    {
+        // Finder yöntemi "Geri koy" sağlar ama Finder'ı yönetme izni ister; bu yöntem izin istemez.
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        ctx.set_delete_method(DeleteMethod::NsFileManager);
+    }
+    ctx.delete(&path).map_err(|e| format!("Çöp Sepeti'ne taşınamadı: {e}"))?;
+
+    let _ = fs::remove_file(preview_thumb(&state.thumbs, id));
+    if let Some(f) = cover.strip_prefix("app:") {
+        let _ = fs::remove_file(state.covers.join(f));
+    }
+    let db = state.db.lock().unwrap();
+    db.execute("DELETE FROM figures WHERE id=?", [id]).map_err(err)?;
+    db.execute("DELETE FROM tags WHERE id NOT IN (SELECT tag_id FROM figure_tags)", []).map_err(err)?;
+    Ok(())
+}
+
 #[tauri::command]
 fn forget_missing(state: State<AppState>) -> Res<i64> {
     let n = state.db.lock().unwrap().execute("DELETE FROM figures WHERE missing=1", []).map_err(err)?;
@@ -963,6 +1038,9 @@ async fn inbox_list(app: AppHandle) -> Res<InboxList> {
 async fn inbox_place(app: AppHandle, name: String, folder_id: i64, target: String, extract: bool) -> Res<inbox::Placed> {
     let dir = app.path().download_dir().map_err(err)?;
     let root = folder_root(&app.state::<AppState>().db.lock().unwrap(), folder_id)?;
+    if !probe_writable(&root) {
+        return Err(READ_ONLY_MSG.into());
+    }
     tauri::async_runtime::spawn_blocking(move || inbox::place(&dir, &name, &root, &target, extract)).await.map_err(err)?
 }
 
@@ -1028,7 +1106,7 @@ pub fn run() {
             for r in roots {
                 let _ = app.asset_protocol_scope().allow_directory(&r, true);
             }
-            app.manage(AppState { db: Mutex::new(db), thumbs, covers });
+            app.manage(AppState { db: Mutex::new(db), thumbs, covers, writable: Mutex::new(HashMap::new()) });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1047,6 +1125,7 @@ pub fn run() {
             add_tag,
             remove_tag,
             forget_missing,
+            delete_figure,
             search_files,
             measure,
             set_olcu,
@@ -1066,4 +1145,42 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("uygulama başlatılamadı");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writable_probe_leaves_nothing() {
+        let d = std::env::temp_dir().join(format!("stl-arsiv-probe-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        assert!(probe_writable(&d));
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 0, "deneme dosyası silinmeli");
+        fs::remove_dir_all(&d).unwrap();
+        assert!(!probe_writable(&d.join("yok")));
+    }
+
+    /// Gerçek diskle: cargo test -- --ignored disk --nocapture
+    #[test]
+    #[ignore]
+    fn disk_readonly_and_trash() {
+        let ro = Path::new("/Volumes/Elements");
+        if ro.exists() {
+            println!("Elements yazılabilir mi: {}", probe_writable(ro));
+            assert!(!ro.join(".stl-arsiv-yazma-testi").exists());
+        }
+        let d = std::env::temp_dir().join("STL Arsivi silme testi");
+        fs::create_dir_all(d.join("parts")).unwrap();
+        fs::write(d.join("parts").join("kafa.stl"), b"solid x\nendsolid x\n").unwrap();
+        let mut ctx = trash::TrashContext::default();
+        #[cfg(target_os = "macos")]
+        {
+            use trash::macos::{DeleteMethod, TrashContextExtMacos};
+            ctx.set_delete_method(DeleteMethod::NsFileManager);
+        }
+        ctx.delete(&d).unwrap();
+        assert!(!d.exists());
+        println!("Çöp Sepeti'ne taşındı");
+    }
 }

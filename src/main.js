@@ -308,7 +308,7 @@ export function renderSidebar() {
           navItem({
             key: `klasor:${fo.id}`,
             label: fo.path.split(/[\\/]/).filter(Boolean).pop() || fo.path,
-            count: fo.reachable ? fo.count : "takılı değil",
+            count: !fo.reachable ? "takılı değil" : fo.writable ? fo.count : `${fo.count} · salt okunur`,
             title: fo.path,
             extra: `<button class="x" data-remove-folder="${fo.id}" title="Klasörü arşivden çıkar">×</button>`,
           })
