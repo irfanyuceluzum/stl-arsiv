@@ -72,14 +72,42 @@ fn nfc(s: &str) -> String {
     s.nfc().collect()
 }
 
+/// Windows'ta ad sonundaki boşluk/nokta kullanılamadığından bu karakterler U+F028/U+F029 olarak
+/// saklanır; macOS'un NTFS sürücüsü ise onları yeniden boşluk/nokta gösterir. Kimlik iki sistemde
+/// de aynı çıksın diye her parçanın sonundaki boşluk/noktalar Windows biçimine çevrilir.
+fn windows_form(rel: &str) -> String {
+    rel.split('/')
+        .map(|seg| {
+            let body = seg.trim_end_matches([' ', '.']);
+            let tail: String = seg[body.len()..].chars().map(|c| if c == ' ' { '\u{f028}' } else { '\u{f029}' }).collect();
+            format!("{body}{tail}")
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Eski "Figür Arşivi"nin yazdığı yolu bu sistemde diskte görünen biçime çevirir.
+pub fn local_form(rel: &str) -> String {
+    if cfg!(windows) {
+        rel.to_string()
+    } else {
+        rel.replace('\u{f028}', " ").replace('\u{f029}', ".")
+    }
+}
+
 /// Eski uygulamanın kimliği: MD5(ToLowerInvariant(göreli yol)) ilk 10 hane.
 /// .NET'in ToLowerInvariant'ı "İ" harfine dokunmaz; burada da aynısı yapılır.
 pub fn uid(rel: &str) -> String {
-    let low: String = nfc(rel)
+    let low: String = windows_form(&nfc(rel))
         .chars()
         .flat_map(|c| if c == 'İ' { vec![c] } else { c.to_lowercase().collect() })
         .collect();
     format!("{:x}", md5::compute(low.as_bytes()))[..10].to_string()
+}
+
+/// Görüntülenecek ad: Windows'un özel karakterleri boşluk/noktaya, sondaki boşluklar kırpılır.
+fn display_name(s: &str) -> String {
+    s.replace('\u{f028}', " ").replace('\u{f029}', ".").trim().to_string()
 }
 
 fn gizli(p: &Path, name: &str) -> bool {
@@ -209,10 +237,10 @@ impl Scanner<'_> {
         gorseller.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.cmp(&a.1)));
         e.images = gorseller.into_iter().take(16).map(|g| g.0).collect();
         e.files.sort_by_key(|f| f.0.to_lowercase());
-        e.name = match tek {
+        e.name = display_name(&match tek {
             Some(f) => nfc(&f.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()),
             None => ad(dir),
-        };
+        });
         e
     }
 
@@ -361,6 +389,10 @@ mod tests {
         assert_eq!(uid("Anime/Death Note/Light Yagami"), "6a92007314");
         assert_eq!(uid("Anime/My Hero Academia - Izuku Midoriya (Deku)"), "365e2e2000");
         assert_eq!(uid("Siteye Hazırlanacak Baskılar/KİNGSLAYER HAND"), "62640fe100");
+        // Windows'ta U+F028 ile biten, Mac'te boşlukla biten klasör: ikisi de aynı kimlik
+        assert_eq!(uid("Japon Savaşçılar/Samurai Figure  Pre-Supported\u{f028}"), "fa10c3f92b");
+        assert_eq!(uid("Japon Savaşçılar/Samurai Figure  Pre-Supported "), "fa10c3f92b");
+        assert_eq!(local_form("A/B Pre-Supported\u{f028}/Görseller/k.jpg"), if cfg!(windows) { "A/B Pre-Supported\u{f028}/Görseller/k.jpg" } else { "A/B Pre-Supported /Görseller/k.jpg" });
     }
 
     #[test]

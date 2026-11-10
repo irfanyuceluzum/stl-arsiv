@@ -380,8 +380,8 @@ fn import_legacy(db: &Connection, folder_id: i64, root: &Path) -> Res<i64> {
             .map_err(err)?;
         if id.is_none() {
             // Kimlik değişmişse (klasör taşınmış) son klasör adıyla tek eşleşmeyi dene.
-            if let Some(yol) = v["yol"].as_str() {
-                let last = yol.rsplit('/').next().unwrap_or(yol);
+            if let Some(yol) = v["yol"].as_str().map(catalog::local_form) {
+                let last = yol.rsplit('/').next().unwrap_or(&yol);
                 let ids: Vec<i64> = db
                     .prepare("SELECT id FROM figures WHERE folder_id=?1 AND missing=0 AND (rel=?2 OR rel LIKE '%/' || ?2)")
                     .map_err(err)?
@@ -404,7 +404,7 @@ fn import_legacy(db: &Connection, folder_id: i64, root: &Path) -> Res<i64> {
         };
         let cover = match v["kapak"].as_str() {
             Some(k) if k.starts_with("http") => format!("url:{k}"),
-            Some(k) if !k.is_empty() && safe_rel(k) => format!("rel:{k}"),
+            Some(k) if !k.is_empty() && safe_rel(k) => format!("rel:{}", catalog::local_form(k)),
             _ => String::new(),
         };
         let part_sel = v.get("olcuSecim").filter(|x| x.is_array()).map(|x| x.to_string());
