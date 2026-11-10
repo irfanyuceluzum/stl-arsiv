@@ -7,6 +7,11 @@ const loader = new STLLoader();
 
 export function parseStl(buffer) {
   const geo = loader.parse(buffer);
+  // Arşivde gösterilen ölçüler: dosyanın kendi eksenlerinde, mm.
+  geo.computeBoundingBox();
+  const size = new THREE.Vector3();
+  geo.boundingBox.getSize(size);
+  geo.userData.dims = { dx: size.x, dy: size.y, dz: size.z, triangles: geo.getAttribute("position").count / 3 };
   // STL dosyaları genelde Z-yukarı; three.js Y-yukarı kullanır.
   geo.rotateX(-Math.PI / 2);
   geo.computeBoundingBox();

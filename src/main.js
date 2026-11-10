@@ -1,6 +1,6 @@
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { open, confirm } from "@tauri-apps/plugin-dialog";
+import { open, confirm, message } from "@tauri-apps/plugin-dialog";
 import { Viewer, parseStl, renderThumbnail } from "./viewer.js";
 
 const STATUSES = [
@@ -19,6 +19,7 @@ const state = {
   filter: { status: null, tag: null, folder: null, missing: false },
   q: "",
   sort: "added",
+  scanning: false,
   selected: new Set(),
   lastClicked: null,
 };
@@ -28,7 +29,8 @@ const esc = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const fmtSize = (b) =>
   b > 1 << 30 ? (b / (1 << 30)).toFixed(1) + " GB" : b > 1 << 20 ? (b / (1 << 20)).toFixed(1) + " MB" : Math.ceil(b / 1024) + " KB";
-const fmtDim = (m) => [m.dx, m.dy, m.dz].map((v) => (v >= 100 ? v.toFixed(0) : v.toFixed(1))).join(" × ") + " mm";
+const fmtDim = (m) =>
+  !m.measured ? "Ölçülüyor…" : [m.dx, m.dy, m.dz].map((v) => (v >= 100 ? v.toFixed(0) : v.toFixed(1))).join(" × ") + " mm";
 const fmtNum = (n) => n.toLocaleString("tr-TR");
 const thumbUrl = (m) => (m.thumb ? `${convertFileSrc(m.thumb)}?v=${m.thumb_ver}` : null);
 const byId = (id) => state.models.find((m) => m.id === id);
@@ -53,11 +55,13 @@ async function reload() {
 }
 
 async function rescan() {
-  if (!state.folders.length) return;
+  if (!state.folders.length || state.scanning) return;
+  state.scanning = true;
   $("#rescan").disabled = true;
   setProgress("Taranıyor…");
+  let s;
   try {
-    const s = await call("scan_all");
+    s = await call("scan_all");
     const parts = [`${fmtNum(s.total)} model`];
     if (s.added) parts.push(`${s.added} yeni`);
     if (s.updated) parts.push(`${s.updated} güncellendi`);
@@ -65,9 +69,16 @@ async function rescan() {
     if (s.missing) parts.push(`${s.missing} kayıp`);
     setProgress("Tarama bitti: " + parts.join(", "));
   } finally {
+    state.scanning = false;
     $("#rescan").disabled = false;
   }
   await reload();
+  if (s?.unreachable?.length) {
+    await message(
+      `Şu klasörlere ulaşılamadı:\n\n${s.unreachable.join("\n")}\n\nDisk takılı değilse takıp "Yeniden tara"ya bas. Takılıysa Sistem Ayarları → Gizlilik ve Güvenlik → Dosyalar ve Klasörler bölümünden STL Arşivi'ne izin ver. Bu klasörlerdeki modellerin durum, etiket ve notları korunuyor.`,
+      { title: "Klasöre ulaşılamadı", kind: "warning" }
+    );
+  }
 }
 
 async function addFolders() {
@@ -79,9 +90,17 @@ async function addFolders() {
 }
 
 listen("scan-progress", (e) => {
-  const { done, total, folder } = e.payload;
+  const { found, folder, current } = e.payload;
   const name = folder.split(/[\\/]/).filter(Boolean).pop();
-  setProgress(`Taranıyor: ${name} — ${done}/${total}`);
+  setProgress(`Taranıyor: ${name} — ${fmtNum(found)} STL bulundu${current ? " · " + current : ""}`);
+});
+
+// Tarama sürerken bulunan modelleri arayüze ekle.
+listen("scan-batch", async () => {
+  if (!state.scanning) return;
+  [state.folders, state.models] = await Promise.all([invoke("list_folders"), invoke("list_models")]);
+  renderSidebar();
+  renderGrid();
 });
 
 function setProgress(t) {
@@ -94,38 +113,49 @@ let thumbRunning = false;
 const thumbFailed = new Set();
 
 async function queueThumbnails() {
-  if (thumbRunning) return;
+  // Tarama sürerken diski ikinci kez okuyarak yavaşlatma; tarama bitince reload() yeniden çağırır.
+  if (thumbRunning || state.scanning) return;
   thumbRunning = true;
   try {
-    for (;;) {
-      const todo = state.models.filter((m) => !m.thumb && !m.missing && !thumbFailed.has(m.id));
+    while (!state.scanning) {
+      const todo = state.models.filter((m) => (!m.thumb || !m.measured) && !m.missing && !thumbFailed.has(m.id));
       if (!todo.length) break;
       const m = todo[0];
-      setProgress(`Önizleme oluşturuluyor: ${m.name} (${todo.length} kaldı)`);
+      setProgress(`Önizleme oluşturuluyor: ${m.name} (${fmtNum(todo.length)} kaldı)`);
       try {
         const buf = await invoke("read_stl", { id: m.id });
         const geo = parseStl(buf);
+        await saveDims(m, geo);
         const url = renderThumbnail(geo);
         geo.dispose();
         const t = await invoke("save_thumbnail", { id: m.id, dataUrl: url });
-        m.thumb = t.path;
-        m.thumb_ver = t.ver;
-        updateCardThumb(m);
+        // reload() bu arada listeyi yenilemiş olabilir: güncel nesneyi de güncelle.
+        for (const x of new Set([m, byId(m.id)])) if (x) Object.assign(x, { thumb: t.path, thumb_ver: t.ver });
+        updateCard(byId(m.id) || m);
       } catch (e) {
         console.warn("önizleme başarısız", m.path, e);
         thumbFailed.add(m.id);
       }
       await new Promise((r) => setTimeout(r, 0));
     }
-    setProgress(`${fmtNum(state.models.length)} model`);
+    if (!state.scanning) setProgress(`${fmtNum(state.models.length)} model`);
   } finally {
     thumbRunning = false;
   }
 }
 
-function updateCardThumb(m) {
-  const card = document.querySelector(`.card[data-id="${m.id}"] .thumb`);
-  if (card && m.thumb) card.innerHTML = `<img src="${thumbUrl(m)}" alt="" />`;
+async function saveDims(m, geo) {
+  if (m.measured) return;
+  const dims = geo.userData.dims;
+  await invoke("save_dims", { id: m.id, dims });
+  for (const x of new Set([m, byId(m.id)])) if (x) Object.assign(x, dims, { measured: true });
+}
+
+function updateCard(m) {
+  const card = document.querySelector(`.card[data-id="${m.id}"]`);
+  if (!card) return;
+  if (m.thumb) card.querySelector(".thumb").innerHTML = `<img src="${thumbUrl(m)}" alt="" />`;
+  if (!m.missing) card.querySelector(".sub").textContent = fmtDim(m);
 }
 
 // ---------------- Filtre / sıralama ----------------
@@ -341,8 +371,14 @@ async function loadIntoViewer(m) {
   try {
     const buf = await invoke("read_stl", { id: m.id });
     if (token !== viewerToken || !viewer) return;
-    viewer.show(parseStl(buf));
+    const geo = parseStl(buf);
+    viewer.show(geo);
     msg.textContent = "";
+    if (!m.measured) {
+      await saveDims(m, geo);
+      updateCard(byId(m.id) || m);
+      if (viewerModelId === m.id) renderDetail();
+    }
   } catch (e) {
     if (token === viewerToken) msg.textContent = "Model açılamadı";
   }

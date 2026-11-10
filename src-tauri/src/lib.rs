@@ -7,11 +7,11 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::Mutex,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
-use walkdir::WalkDir;
+use walkdir::{DirEntry, WalkDir};
 
 const STATUSES: &[&str] = &["yeni", "basilacak", "basiliyor", "basildi", "boyandi", "satildi"];
 
@@ -28,6 +28,7 @@ fn err<E: std::fmt::Display>(e: E) -> String {
 
 const SCHEMA: &str = "
 PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;
 PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS folders(
   id INTEGER PRIMARY KEY,
@@ -94,6 +95,7 @@ struct Model {
     missing: bool,
     thumb: Option<String>,
     thumb_ver: i64,
+    measured: bool,
     tags: Vec<String>,
 }
 
@@ -116,13 +118,14 @@ struct ScanSummary {
     moved: i64,
     missing: i64,
     total: i64,
+    unreachable: Vec<String>,
 }
 
 #[derive(Serialize, Clone)]
 struct ScanProgress {
-    done: usize,
-    total: usize,
     folder: String,
+    found: usize,
+    current: String,
 }
 
 fn now_ms() -> i64 {
@@ -168,6 +171,17 @@ fn is_stl(p: &Path) -> bool {
     p.extension().map(|e| e.eq_ignore_ascii_case("stl")).unwrap_or(false)
 }
 
+// Harici disklerde (özellikle NTFS/Windows) bulunan, STL içermeyen sistem klasörleri.
+const SKIP_DIRS: &[&str] = &["$RECYCLE.BIN", "System Volume Information", "node_modules"];
+
+fn skip_dir(e: &DirEntry) -> bool {
+    if e.depth() == 0 || !e.file_type().is_dir() {
+        return false;
+    }
+    let n = e.file_name().to_string_lossy();
+    n.starts_with('.') || SKIP_DIRS.iter().any(|d| n.eq_ignore_ascii_case(d))
+}
+
 fn scan_blocking(app: &AppHandle) -> Res<ScanSummary> {
     let state = app.state::<AppState>();
     let mut sum = ScanSummary::default();
@@ -179,38 +193,53 @@ fn scan_blocking(app: &AppHandle) -> Res<ScanSummary> {
         rows.collect::<Result<_, _>>().map_err(err)?
     };
 
+    // Takılı olmayan disk ya da erişim izni olmayan klasör: atla ve kullanıcıya bildir.
+    let (folders, unreachable): (Vec<_>, Vec<_>) =
+        folders.into_iter().partition(|(_, root)| fs::read_dir(root).is_ok());
+    sum.unreachable = unreachable.into_iter().map(|(_, r)| r).collect();
+
     // 1) Diskte artık olmayan dosyaları "kayıp" olarak işaretle (taşınmış dosyaları yakalamak için önce).
+    //    Ulaşılamayan klasörlerdeki modellere dokunma: disk sonra takılınca hepsi geri gelsin.
     {
+        let reachable: Vec<i64> = folders.iter().map(|(id, _)| *id).collect();
         let db = state.db.lock().unwrap();
-        let mut st = db.prepare("SELECT id, path FROM models WHERE missing=0").map_err(err)?;
+        let mut st = db.prepare("SELECT id, path, folder_id FROM models WHERE missing=0").map_err(err)?;
         let gone: Vec<i64> = st
-            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<i64>>(2)?)))
             .map_err(err)?
             .filter_map(Result::ok)
-            .filter(|(_, p)| !Path::new(p).exists())
-            .map(|(id, _)| id)
+            .filter(|(_, p, f)| f.is_some_and(|f| reachable.contains(&f)) && !Path::new(p).exists())
+            .map(|(id, _, _)| id)
             .collect();
         for id in gone {
             db.execute("UPDATE models SET missing=1 WHERE id=?", [id]).map_err(err)?;
         }
     }
 
-    // 2) Klasörleri gez.
+    // 2) Klasörleri gez; her STL'yi bulunduğu anda kaydet ki arayüzde hemen görünsün.
+    let mut last_progress = Instant::now();
+    let mut last_batch = Instant::now();
+    let mut pending_batch = false;
     for (folder_id, root) in folders {
-        let files: Vec<PathBuf> = WalkDir::new(&root)
-            .follow_links(true)
-            .into_iter()
-            .filter_map(Result::ok)
-            .filter(|e| e.file_type().is_file() && is_stl(e.path()))
-            .map(|e| e.into_path())
-            .collect();
-        let total = files.len();
-
-        for (i, p) in files.iter().enumerate() {
-            if i % 10 == 0 {
-                let _ = app.emit("scan-progress", ScanProgress { done: i, total, folder: root.clone() });
+        let mut found = 0usize;
+        let walk = WalkDir::new(&root).follow_links(true).into_iter().filter_entry(|e| !skip_dir(e));
+        for entry in walk.filter_map(Result::ok) {
+            if last_progress.elapsed().as_millis() > 250 {
+                let current = entry.path().strip_prefix(&root).unwrap_or(entry.path()).to_string_lossy().to_string();
+                let _ = app.emit("scan-progress", ScanProgress { folder: root.clone(), found, current });
+                last_progress = Instant::now();
             }
-            let Ok(meta) = fs::metadata(p) else { continue };
+            if pending_batch && last_batch.elapsed().as_millis() > 1500 {
+                let _ = app.emit("scan-batch", ());
+                pending_batch = false;
+                last_batch = Instant::now();
+            }
+            if !entry.file_type().is_file() || !is_stl(entry.path()) {
+                continue;
+            }
+            found += 1;
+            let p = entry.path();
+            let Ok(meta) = entry.metadata() else { continue };
             let size = meta.len() as i64;
             let mtime = meta
                 .modified()
@@ -230,6 +259,8 @@ fn scan_blocking(app: &AppHandle) -> Res<ScanSummary> {
                 .map_err(err)?
             };
 
+            // Ölçüler (boyut, üçgen) küçük resim üretilirken, dosya zaten okunurken hesaplanır.
+            // Burada yalnızca başlığa bakılır: yavaş disklerde tarama dakikalar yerine saniyeler sürer.
             match existing {
                 Some((id, s, m)) if s == size && m == mtime => {
                     let db = state.db.lock().unwrap();
@@ -237,29 +268,28 @@ fn scan_blocking(app: &AppHandle) -> Res<ScanSummary> {
                         .map_err(err)?;
                 }
                 Some((id, _, _)) => {
-                    let Ok(st) = stl::analyze(p) else { continue };
+                    let tris = stl::header_triangles(p, size as u64);
                     let db = state.db.lock().unwrap();
                     db.execute(
-                        "UPDATE models SET size=?, mtime=?, triangles=?, dx=?, dy=?, dz=?, missing=0, thumb_ver=0, folder_id=? WHERE id=?",
-                        params![size, mtime, st.triangles, st.dx, st.dy, st.dz, folder_id, id],
+                        "UPDATE models SET size=?, mtime=?, triangles=?, measured=0, missing=0, thumb_ver=0, folder_id=? WHERE id=?",
+                        params![size, mtime, tris, folder_id, id],
                     )
                     .map_err(err)?;
                     sum.updated += 1;
+                    pending_batch = true;
                 }
                 None => {
                     // Aynı ad + boyutta kayıp bir kayıt varsa dosya taşınmış demektir: bilgileri koru.
-                    let moved: Option<i64> = {
-                        let db = state.db.lock().unwrap();
-                        db.query_row(
+                    let db = state.db.lock().unwrap();
+                    let moved: Option<i64> = db
+                        .query_row(
                             "SELECT id FROM models WHERE missing=1 AND name=? AND size=? LIMIT 1",
                             params![name, size],
                             |r| r.get(0),
                         )
                         .optional()
-                        .map_err(err)?
-                    };
+                        .map_err(err)?;
                     if let Some(id) = moved {
-                        let db = state.db.lock().unwrap();
                         db.execute(
                             "UPDATE models SET path=?, folder_id=?, mtime=?, missing=0 WHERE id=?",
                             params![path_s, folder_id, mtime, id],
@@ -267,19 +297,21 @@ fn scan_blocking(app: &AppHandle) -> Res<ScanSummary> {
                         .map_err(err)?;
                         sum.moved += 1;
                     } else {
-                        let Ok(st) = stl::analyze(p) else { continue };
+                        drop(db);
+                        let tris = stl::header_triangles(p, size as u64);
                         let db = state.db.lock().unwrap();
                         db.execute(
-                            "INSERT INTO models(path, name, folder_id, size, mtime, triangles, dx, dy, dz) VALUES(?,?,?,?,?,?,?,?,?)",
-                            params![path_s, name, folder_id, size, mtime, st.triangles, st.dx, st.dy, st.dz],
+                            "INSERT INTO models(path, name, folder_id, size, mtime, triangles) VALUES(?,?,?,?,?,?)",
+                            params![path_s, name, folder_id, size, mtime, tris],
                         )
                         .map_err(err)?;
                         sum.added += 1;
                     }
+                    pending_batch = true;
                 }
             }
         }
-        let _ = app.emit("scan-progress", ScanProgress { done: total, total, folder: root.clone() });
+        let _ = app.emit("scan-progress", ScanProgress { folder: root.clone(), found, current: String::new() });
     }
 
     let db = state.db.lock().unwrap();
@@ -302,7 +334,8 @@ fn list_models(state: State<AppState>) -> Res<Vec<Model>> {
         .prepare(
             "SELECT m.id, m.path, m.name, m.folder_id, m.size, m.mtime, m.triangles, m.dx, m.dy, m.dz,
                     m.status, m.status_at, m.notes, m.added_at, m.missing, m.thumb_ver,
-                    (SELECT group_concat(t.name, char(31)) FROM model_tags mt JOIN tags t ON t.id=mt.tag_id WHERE mt.model_id=m.id)
+                    (SELECT group_concat(t.name, char(31)) FROM model_tags mt JOIN tags t ON t.id=mt.tag_id WHERE mt.model_id=m.id),
+                    m.measured
              FROM models m",
         )
         .map_err(err)?;
@@ -330,6 +363,7 @@ fn list_models(state: State<AppState>) -> Res<Vec<Model>> {
                 missing: r.get::<_, i64>(14)? != 0,
                 thumb: (thumb_ver > 0).then(|| thumbs.join(format!("{id}.png")).to_string_lossy().to_string()),
                 thumb_ver,
+                measured: r.get::<_, i64>(17)? != 0,
                 tags: tags
                     .map(|s| s.split('\u{1f}').map(String::from).collect())
                     .unwrap_or_default(),
@@ -344,6 +378,25 @@ fn read_stl(state: State<AppState>, id: i64) -> Res<tauri::ipc::Response> {
     let path = model_path(&state.db.lock().unwrap(), id)?;
     let bytes = fs::read(path).map_err(err)?;
     Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[derive(serde::Deserialize)]
+struct Dims {
+    dx: f64,
+    dy: f64,
+    dz: f64,
+    triangles: i64,
+}
+
+#[tauri::command]
+fn save_dims(state: State<AppState>, id: i64, dims: Dims) -> Res<()> {
+    let db = state.db.lock().unwrap();
+    db.execute(
+        "UPDATE models SET dx=?, dy=?, dz=?, triangles=?, measured=1 WHERE id=?",
+        params![dims.dx, dims.dy, dims.dz, dims.triangles, id],
+    )
+    .map_err(err)?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -441,6 +494,21 @@ fn reveal_file(app: AppHandle, state: State<AppState>, id: i64) -> Res<()> {
     app.opener().reveal_item_in_dir(path).map_err(err)
 }
 
+// Eski veritabanlarına yeni sütunları ekler.
+fn migrate(db: &Connection) -> rusqlite::Result<()> {
+    let has_measured: bool = db
+        .prepare("SELECT 1 FROM pragma_table_info('models') WHERE name='measured'")?
+        .exists([])?;
+    if !has_measured {
+        // Önceki sürüm ölçüleri taramada hesaplıyordu: mevcut kayıtlar ölçülmüş sayılır.
+        db.execute_batch(
+            "ALTER TABLE models ADD COLUMN measured INTEGER NOT NULL DEFAULT 0;
+             UPDATE models SET measured=1 WHERE dx>0 OR dy>0 OR dz>0;",
+        )?;
+    }
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -452,6 +520,7 @@ pub fn run() {
             fs::create_dir_all(&thumbs)?;
             let db = Connection::open(dir.join("arsiv.db"))?;
             db.execute_batch(SCHEMA)?;
+            migrate(&db)?;
             app.manage(AppState { db: Mutex::new(db), thumbs });
             Ok(())
         })
@@ -463,6 +532,7 @@ pub fn run() {
             list_models,
             read_stl,
             save_thumbnail,
+            save_dims,
             set_status,
             status_log,
             set_notes,
