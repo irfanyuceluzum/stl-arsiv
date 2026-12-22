@@ -192,7 +192,10 @@ mod tests {
         daily(&b.db.lock().unwrap(), &b.data).unwrap();
         assert_eq!(fs::read_dir(b.data.join("yedekler")).unwrap().count(), 2);
         for s in [a, b] {
-            fs::remove_dir_all(&s.data).unwrap();
+            // Windows açık dosyayı sildirmez: önce veritabanı kapansın.
+            let data = s.data.clone();
+            drop(s);
+            fs::remove_dir_all(data).unwrap();
         }
     }
 }
