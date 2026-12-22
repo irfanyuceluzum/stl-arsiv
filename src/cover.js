@@ -2,7 +2,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { $, $$, esc, imgSrc, toast } from "./util.js";
 import { aramaMetni } from "./rules.js";
-import { byId, call, reload } from "./main.js";
+import { call, reload } from "./state.js";
 
 const box = $("#cover");
 let fig = null;
@@ -77,7 +77,7 @@ async function done(msg) {
   close();
   await reload();
   toast(msg);
-  return id;
+  invoke("cache_thumbs", { ids: [id] }).catch(console.warn);
 }
 
 /** Görseli (dosya ya da blob) gerekirse küçültüp kapak olarak kaydeder. */
@@ -180,5 +180,3 @@ document.addEventListener("paste", (e) => {
 document.addEventListener("keydown", (e) => {
   if (!box.hidden && e.key === "Escape") close();
 });
-
-export { byId };

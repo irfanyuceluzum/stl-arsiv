@@ -1,17 +1,21 @@
 //! STL Arşivi arka ucu: modüller, başlatma ve arayüze açılan komutlar.
+mod backup;
 mod catalog;
 mod covers;
 mod db;
+mod duplicates;
 mod figures;
 mod files;
 mod inbox;
 mod legacy;
 mod measure;
 mod paths;
+mod sales;
 mod scan;
 mod settings;
 mod state;
 mod stl;
+mod thumbs;
 mod web;
 
 use rusqlite::Connection;
@@ -31,20 +35,34 @@ pub fn run() {
             fs::create_dir_all(&thumbs)?;
             fs::create_dir_all(&covers)?;
             let conn = Connection::open(dir.join("arsiv.db"))?;
+            // Sürüm geçişinden önce günün yedeği alınır.
+            if let Err(e) = backup::daily(&conn, &dir) {
+                eprintln!("günlük yedek alınamadı: {e}");
+            }
             db::migrate(&conn)?;
             let roots: Vec<String> =
                 conn.prepare("SELECT path FROM folders")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
             for r in roots {
                 let _ = app.asset_protocol_scope().allow_directory(&r, true);
             }
-            app.manage(AppState { db: Mutex::new(conn), thumbs, covers, writable: Mutex::new(HashMap::new()) });
+            app.manage(AppState { db: Mutex::new(conn), data: dir, thumbs, covers, writable: Mutex::new(HashMap::new()) });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             scan::list_folders,
             scan::add_folder,
             scan::remove_folder,
+            scan::relocate_folder,
             scan::scan_all,
+            thumbs::cache_thumbs,
+            sales::list_sales,
+            sales::save_sale,
+            sales::delete_sale,
+            duplicates::find_duplicates,
+            duplicates::cancel_duplicates,
+            duplicates::delete_duplicate,
+            backup::backup_to,
+            backup::restore_from,
             figures::list_figures,
             figures::get_figure,
             figures::set_status,

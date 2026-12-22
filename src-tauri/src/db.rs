@@ -43,6 +43,8 @@ CREATE TABLE IF NOT EXISTS figures(
   ml REAL,
   h REAL,
   part_sel TEXT,
+  thumb TEXT NOT NULL DEFAULT '',
+  thumb_src TEXT NOT NULL DEFAULT '',
   missing INTEGER NOT NULL DEFAULT 0,
   seen INTEGER NOT NULL DEFAULT 0,
   added_gen INTEGER NOT NULL DEFAULT 0,
@@ -65,6 +67,17 @@ CREATE TABLE IF NOT EXISTS status_log(
   status TEXT NOT NULL,
   at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
+CREATE TABLE IF NOT EXISTS sales(
+  id INTEGER PRIMARY KEY,
+  figure_id INTEGER REFERENCES figures(id) ON DELETE SET NULL,
+  figure_name TEXT NOT NULL,
+  qty INTEGER NOT NULL DEFAULT 1,
+  price REAL NOT NULL DEFAULT 0,
+  cost REAL NOT NULL DEFAULT 0,
+  customer TEXT NOT NULL DEFAULT '',
+  sold_at TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT ''
+);
 CREATE TABLE IF NOT EXISTS stl_cache(
   path TEXT PRIMARY KEY,
   size INTEGER NOT NULL,
@@ -76,6 +89,17 @@ CREATE TABLE IF NOT EXISTS settings(
   value TEXT NOT NULL
 );
 ";
+
+/// Şema sürümü. v3: satışlar ve çevrimdışı kart görselleri.
+pub const VERSION: i64 = 3;
+
+fn add_column(db: &Connection, table: &str, col: &str, def: &str) -> rusqlite::Result<()> {
+    let has = db.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name=?")?.exists([table, col])?;
+    if !has {
+        db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {col} {def};"))?;
+    }
+    Ok(())
+}
 
 /// v1 her STL'yi ayrı model olarak tutuyordu; v2'de birim figür klasörü.
 /// v1'de kullanıcı verisi (durum/not/etiket) tutulmadığından eski tablolar atılır, klasörler kalır.
@@ -91,13 +115,32 @@ pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
         )?;
         let has_folders: bool = db.prepare("SELECT 1 FROM sqlite_master WHERE name='folders'")?.exists([])?;
         if has_folders {
-            let has_col: bool = db.prepare("SELECT 1 FROM pragma_table_info('folders') WHERE name='legacy_imported'")?.exists([])?;
-            if !has_col {
-                db.execute_batch("ALTER TABLE folders ADD COLUMN legacy_imported INTEGER NOT NULL DEFAULT 0;")?;
-            }
+            add_column(db, "folders", "legacy_imported", "INTEGER NOT NULL DEFAULT 0")?;
         }
     }
     db.execute_batch(SCHEMA)?;
-    db.execute_batch("PRAGMA user_version = 2;")?;
-    Ok(())
+    for col in ["thumb", "thumb_src"] {
+        add_column(db, "figures", col, "TEXT NOT NULL DEFAULT ''")?;
+    }
+    db.pragma_update(None, "user_version", VERSION)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn v2_keeps_user_data() {
+        let db = Connection::open_in_memory().unwrap();
+        // v2 şeması: yeni sütun ve tablo olmadan
+        let v2 = SCHEMA.replace("  thumb TEXT NOT NULL DEFAULT '',\n  thumb_src TEXT NOT NULL DEFAULT '',\n", "");
+        db.execute_batch(&v2).unwrap();
+        db.execute_batch("DROP TABLE sales; PRAGMA user_version=2; INSERT INTO folders(id,path) VALUES(1,'/a'); INSERT INTO figures(folder_id,uid,rel,name,status) VALUES(1,'u','x','X','boyandi');").unwrap();
+        migrate(&db).unwrap();
+        migrate(&db).unwrap();
+        let r: (String, String) = db.query_row("SELECT status, thumb FROM figures", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(r, ("boyandi".into(), String::new()));
+        assert_eq!(db.query_row("SELECT COUNT(*) FROM sales", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        assert_eq!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), VERSION);
+    }
 }

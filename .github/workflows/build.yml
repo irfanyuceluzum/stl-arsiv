@@ -34,6 +34,10 @@ jobs:
         with:
           workspaces: "./src-tauri -> target"
       - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - run: cargo test --lib
+        working-directory: src-tauri
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

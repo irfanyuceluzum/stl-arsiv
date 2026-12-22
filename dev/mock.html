@@ -1,0 +1,17 @@
+<!doctype html>
+<!-- Arayüzü Rust olmadan tarayıcıda denemek için: npm run dev → http://localhost:1420/dev/mock.html (?offline: disk takılı değil) -->
+<html lang="tr">
+  <head>
+    <meta charset="UTF-8" />
+    <title>STL Arşivi (deneme verisi)</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <script src="/dev/mock.js"></script>
+    <script type="module">
+      const doc = new DOMParser().parseFromString(await fetch("/index.html").then((r) => r.text()), "text/html");
+      for (const el of [...doc.body.children]) if (el.tagName !== "SCRIPT") document.body.appendChild(el);
+      await import("/src/main.js");
+    </script>
+  </body>
+</html>

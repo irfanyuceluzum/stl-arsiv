@@ -20,7 +20,7 @@ export const fmtDate = (sec) => (sec ? new Date(sec * 1000).toLocaleDateString("
 /** Diskteki dosya yolunu (isteğe bağlı ?v= ile) ya da http adresini <img> kaynağına çevirir. */
 export function imgSrc(p) {
   if (!p) return "";
-  if (/^https?:/i.test(p)) return p;
+  if (/^(https?|data):/i.test(p)) return p;
   const [path, q] = p.split("?v=");
   return convertFileSrc(path) + (q ? `?v=${q}` : "");
 }
@@ -48,6 +48,11 @@ export const TYPE_LABEL = {
   diger3d: "Diğer 3D",
   diger: "Diğer",
 };
+
+export const IS_MAC = globalThis.navigator?.platform?.startsWith("Mac") ?? false;
+export const BIN = IS_MAC ? "Çöp Sepeti'ne" : "Geri Dönüşüm Kutusu'na";
+/** ₺ tutarı; küsurat yalnızca varsa. */
+export const fmtTl = (x) => `${x < 0 ? "−" : ""}${fmtNum(Math.abs(x), Number.isInteger(Math.round(x * 100) / 100) ? 0 : 2)} ₺`;
 
 let toastTimer;
 export function toast(msg, kind = "") {

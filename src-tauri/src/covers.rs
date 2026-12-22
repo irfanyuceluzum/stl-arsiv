@@ -16,7 +16,7 @@ pub fn save_preview(state: State<AppState>, id: i64, data_url: String) -> Res<St
     let file = preview_thumb(&state.thumbs, id);
     fs::write(&file, decode_data_url(&data_url)?).map_err(err)?;
     let ver = now_ms();
-    state.db.lock().unwrap().execute("UPDATE figures SET preview_ver=? WHERE id=?", params![ver, id]).map_err(err)?;
+    state.db.lock().unwrap().execute("UPDATE figures SET preview_ver=?, thumb='', thumb_src='' WHERE id=?", params![ver, id]).map_err(err)?;
     Ok(format!("{}?v={ver}", file.display()))
 }
 
@@ -35,7 +35,7 @@ pub fn set_cover(state: State<AppState>, id: i64, value: String) -> Res<()> {
             .replace('\\', "/");
         format!("rel:{rel}")
     };
-    db.execute("UPDATE figures SET cover=?, cover_ver=? WHERE id=?", params![cover, now_ms(), id]).map_err(err)?;
+    db.execute("UPDATE figures SET cover=?, cover_ver=?, thumb='', thumb_src='' WHERE id=?", params![cover, now_ms(), id]).map_err(err)?;
     Ok(())
 }
 
@@ -47,7 +47,7 @@ pub fn store_cover(state: &AppState, id: i64, bytes: &[u8], ext: &str) -> Res<()
     }
     let name = format!("{id}_{}.{ext}", now_ms());
     fs::write(state.covers.join(&name), bytes).map_err(err)?;
-    db.execute("UPDATE figures SET cover=?, cover_ver=? WHERE id=?", params![format!("app:{name}"), now_ms(), id]).map_err(err)?;
+    db.execute("UPDATE figures SET cover=?, cover_ver=?, thumb='', thumb_src='' WHERE id=?", params![format!("app:{name}"), now_ms(), id]).map_err(err)?;
     Ok(())
 }
 

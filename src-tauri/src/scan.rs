@@ -53,6 +53,26 @@ pub fn remove_folder(state: State<AppState>, id: i64) -> Res<()> {
     Ok(())
 }
 
+/// Klasörün yeni yerini kaydeder (disk başka harfle/adla bağlandı ya da başka bilgisayara geçildi).
+/// Kayıtlar korunur; yeni yerde arşivden hiçbir figür yoksa reddedilir.
+#[tauri::command]
+pub fn relocate_folder(app: AppHandle, state: State<AppState>, id: i64, path: String) -> Res<()> {
+    let db = state.db.lock().unwrap();
+    let rels: Vec<String> = db
+        .prepare("SELECT rel FROM figures WHERE folder_id=? AND missing=0")
+        .map_err(err)?
+        .query_map([id], |r| r.get(0))
+        .map_err(err)?
+        .collect::<Result<_, _>>()
+        .map_err(err)?;
+    if !rels.is_empty() && !rels.iter().any(|r| join_rel(Path::new(&path), r).exists()) {
+        return Err("Seçilen klasörde bu arşivin figürleri yok. Raf klasörlerinin (DC, Marvel…) bulunduğu klasörü seç.".into());
+    }
+    db.execute("UPDATE folders SET path=? WHERE id=?", params![path, id]).map_err(|_| "Bu klasör arşivde zaten var".to_string())?;
+    let _ = app.asset_protocol_scope().allow_directory(&path, true);
+    Ok(())
+}
+
 #[derive(Serialize, Default)]
 pub struct ScanSummary {
     pub added: i64,
@@ -146,6 +166,7 @@ pub fn transfer(db: &Connection, old: i64, new: i64, old_rel: &str, new_rel: &st
     )?;
     db.execute("UPDATE OR IGNORE figure_tags SET figure_id=? WHERE figure_id=?", params![new, old])?;
     db.execute("UPDATE status_log SET figure_id=? WHERE figure_id=?", params![new, old])?;
+    db.execute("UPDATE sales SET figure_id=? WHERE figure_id=?", params![new, old])?;
     db.execute("DELETE FROM figures WHERE id=?", [old])?;
     Ok(())
 }

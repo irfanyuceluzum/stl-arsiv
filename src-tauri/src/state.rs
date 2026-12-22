@@ -4,6 +4,8 @@ use std::{collections::HashMap, fs, path::{Path, PathBuf}, sync::Mutex, time::{S
 
 pub struct AppState {
     pub db: Mutex<Connection>,
+    /// Uygulamanın veri klasörü.
+    pub data: PathBuf,
     /// Uygulamanın çizdiği önizlemeler ve 3MF küçük resimleri.
     pub thumbs: PathBuf,
     /// Bilgisayardan ya da internetten eklenen kapaklar (arşiv diski salt okunur olabilir).
@@ -35,6 +37,19 @@ pub fn is_writable(state: &AppState, root: &Path) -> bool {
     let w = probe_writable(root);
     state.writable.lock().unwrap().insert(key, w);
     w
+}
+
+/// Çöp Sepeti'ne / Geri Dönüşüm Kutusu'na taşır.
+pub fn to_trash(path: &Path) -> Res<()> {
+    #[allow(unused_mut)]
+    let mut ctx = trash::TrashContext::default();
+    #[cfg(target_os = "macos")]
+    {
+        // Finder yöntemi "Geri koy" sağlar ama Finder'ı yönetme izni ister; bu yöntem izin istemez.
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        ctx.set_delete_method(DeleteMethod::NsFileManager);
+    }
+    ctx.delete(path).map_err(|e| format!("Çöp Sepeti'ne taşınamadı: {e}"))
 }
 
 pub type Res<T> = Result<T, String>;
@@ -73,13 +88,7 @@ mod tests {
         let d = std::env::temp_dir().join("STL Arsivi silme testi");
         fs::create_dir_all(d.join("parts")).unwrap();
         fs::write(d.join("parts").join("kafa.stl"), b"solid x\nendsolid x\n").unwrap();
-        let mut ctx = trash::TrashContext::default();
-        #[cfg(target_os = "macos")]
-        {
-            use trash::macos::{DeleteMethod, TrashContextExtMacos};
-            ctx.set_delete_method(DeleteMethod::NsFileManager);
-        }
-        ctx.delete(&d).unwrap();
+        to_trash(&d).unwrap();
         assert!(!d.exists());
         println!("Çöp Sepeti'ne taşındı");
     }

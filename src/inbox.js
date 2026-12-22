@@ -2,7 +2,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { $, esc, fmtSize, fmtDate, trCompare, toast } from "./util.js";
 import { PARCA_KAT, katAd, katSira, gelenOner } from "./rules.js";
-import { S, call, rescan, renderSidebar } from "./main.js";
+import { S, call, emit, on } from "./state.js";
+import { registerPage } from "./grid.js";
+import { rescan } from "./scan.js";
 
 const IB = { data: null, error: null, placed: 0, loading: false };
 
@@ -16,12 +18,12 @@ export async function refreshInboxCount() {
   const n = IB.data?.items.length || 0;
   if (n !== S.inboxCount) {
     S.inboxCount = n;
-    renderSidebar();
+    emit("counts");
   }
   if (S.shelf === "gelen") draw();
 }
 
-export function openInbox() {
+function openInbox() {
   draw();
   if (!IB.loading) {
     IB.loading = true;
@@ -46,8 +48,14 @@ function shelfOptions() {
 
 const key = (d) => `${d.name}|${d.size}`;
 
+let drawn = "";
+
+/** Yalnızca içerik değiştiyse çizer: düzenli yenileme, yazılan klasör adını silmesin. */
 function draw() {
   const grid = $("#grid");
+  const now = JSON.stringify([IB.data, IB.error, IB.placed, S.folders, S.figs.length]);
+  if (now === drawn && grid.querySelector(".inbox")) return;
+  drawn = now;
   $("#count").textContent = IB.data ? `${IB.data.items.length} öğe bekliyor` : "";
   if (!IB.data && !IB.error) {
     grid.innerHTML = `<div class="inbox"><p class="muted">İndirilenler klasörüne bakılıyor…</p></div>`;
@@ -133,14 +141,10 @@ $("#grid").addEventListener("click", async (e) => {
 });
 
 // Gelen kutusundan çıkınca yerleştirilenler varsa arşivi güncelle.
-$("#sidebar").addEventListener(
-  "click",
-  (e) => {
-    const li = e.target.closest("li[data-shelf]");
-    if (li && S.shelf === "gelen" && li.dataset.shelf !== "gelen" && IB.placed) {
-      IB.placed = 0;
-      setTimeout(rescan, 0);
-    }
-  },
-  true
-);
+on("leave", (shelf) => {
+  if (shelf !== "gelen" || !IB.placed) return;
+  IB.placed = 0;
+  setTimeout(() => rescan(), 0);
+});
+
+registerPage("gelen", openInbox);

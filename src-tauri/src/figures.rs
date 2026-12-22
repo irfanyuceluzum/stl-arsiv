@@ -1,5 +1,5 @@
 //! Figür kayıtları: listeleme, durum, not, etiket, arama, silme.
-use crate::{paths::*, state::*};
+use crate::{paths::*, state::*, thumbs::thumb_path};
 use rusqlite::params;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -27,6 +27,8 @@ pub struct Figure {
     pub desteksiz: bool,
     /// Görüntülenecek adaylar sırasıyla (tam yol ya da http adresi): kapak, önizleme, klasör görselleri, eski önizleme, 3MF.
     pub images: Vec<String>,
+    /// Uygulama klasöründeki küçük kopya; arşiv diski takılı olmasa da görünür.
+    pub thumb: Option<String>,
     pub cover: String,
     pub has_preview: bool,
     pub file_count: i64,
@@ -68,7 +70,7 @@ pub fn list_figures(state: State<AppState>) -> Res<Vec<Figure>> {
         .prepare(
             "SELECT id, folder_id, uid, rel, name, kategori, seri, is_tag, tek, parca, size, mtime, types, destekli, desteksiz,
                     images, file_count, stl_count, stl_size, mf3, legacy_preview, preview_ver, cover, cover_ver,
-                    status, status_at, notes, fav, ml, h, part_sel, missing, added_at,
+                    status, status_at, notes, fav, ml, h, part_sel, missing, added_at, thumb,
                     (SELECT group_concat(t.name, char(31)) FROM figure_tags ft JOIN tags t ON t.id=ft.tag_id WHERE ft.figure_id=figures.id)
              FROM figures",
         )
@@ -96,7 +98,7 @@ pub fn list_figures(state: State<AppState>) -> Res<Vec<Figure>> {
             if r.get::<_, i64>(19)? != 0 {
                 images.push(mf3_thumb(&state.thumbs, folder_id, &uid).display().to_string());
             }
-            let tags: Option<String> = r.get(33)?;
+            let tags: Option<String> = r.get(34)?;
             Ok(Figure {
                 id,
                 folder_id,
@@ -114,6 +116,7 @@ pub fn list_figures(state: State<AppState>) -> Res<Vec<Figure>> {
                 destekli: r.get::<_, i64>(13)? != 0,
                 desteksiz: r.get::<_, i64>(14)? != 0,
                 images,
+                thumb: thumb_path(&state.thumbs, &r.get::<_, String>(33)?),
                 cover,
                 has_preview: preview_ver > 0,
                 file_count: r.get(16)?,
@@ -242,10 +245,11 @@ pub fn search_files(state: State<AppState>, q: String) -> Res<Vec<i64>> {
 /// Figürü (klasörü ya da tek dosyayı) Çöp Sepeti'ne / Geri Dönüşüm Kutusu'na taşır ve arşivden çıkarır.
 #[tauri::command]
 pub fn delete_figure(state: State<AppState>, id: i64) -> Res<()> {
-    let (loc, cover) = {
+    let (loc, cover, thumb) = {
         let db = state.db.lock().unwrap();
-        let cover: String = db.query_row("SELECT cover FROM figures WHERE id=?", [id], |r| r.get(0)).map_err(err)?;
-        (fig_loc(&db, id)?, cover)
+        let (cover, thumb): (String, String) =
+            db.query_row("SELECT cover, thumb FROM figures WHERE id=?", [id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
+        (fig_loc(&db, id)?, cover, thumb)
     };
     if loc.rel.is_empty() || loc.rel.split('/').next() == Some("_arsiv") {
         return Err("Bu kayıt silinemez".into());
@@ -258,16 +262,12 @@ pub fn delete_figure(state: State<AppState>, id: i64) -> Res<()> {
         state.writable.lock().unwrap().insert(loc.root.display().to_string(), false);
         return Err(READ_ONLY_MSG.into());
     }
-    let mut ctx = trash::TrashContext::default();
-    #[cfg(target_os = "macos")]
-    {
-        // Finder yöntemi "Geri koy" sağlar ama Finder'ı yönetme izni ister; bu yöntem izin istemez.
-        use trash::macos::{DeleteMethod, TrashContextExtMacos};
-        ctx.set_delete_method(DeleteMethod::NsFileManager);
-    }
-    ctx.delete(&path).map_err(|e| format!("Çöp Sepeti'ne taşınamadı: {e}"))?;
+    to_trash(&path)?;
 
     let _ = fs::remove_file(preview_thumb(&state.thumbs, id));
+    if let Some(f) = thumb.split("?v=").next().filter(|f| !f.is_empty()) {
+        let _ = fs::remove_file(state.thumbs.join(f));
+    }
     if let Some(f) = cover.strip_prefix("app:") {
         let _ = fs::remove_file(state.covers.join(f));
     }
