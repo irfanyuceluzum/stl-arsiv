@@ -1,6 +1,7 @@
 // Gelen kutusu: İndirilenler klasöründeki yeni model dosyaları, arşivleri ve klasörleri
 // listeler; seçilen rafa taşır, istenirse arşivi açar.
-use crate::catalog::{is_3d, tur};
+use crate::{catalog::{is_3d, tur}, paths::folder_root, state::*};
+use rusqlite::Connection;
 use serde::Serialize;
 use std::{
     fs,
@@ -8,6 +9,7 @@ use std::{
     process::Command,
     time::UNIX_EPOCH,
 };
+use tauri::{AppHandle, Manager, State};
 use walkdir::WalkDir;
 
 #[derive(Serialize)]
@@ -173,6 +175,61 @@ pub fn place(downloads: &Path, name: &str, root: &Path, target: &str, extract_it
         }
     }
     Ok(placed)
+}
+
+// ---------- Komutlar ----------
+
+#[derive(Serialize)]
+pub struct InboxList {
+    pub dir: String,
+    pub items: Vec<Item>,
+    pub ignored: usize,
+}
+
+pub fn ignore_list(db: &Connection) -> Vec<String> {
+    db.query_row("SELECT value FROM settings WHERE key='inbox_ignore'", [], |r| r.get::<_, String>(0))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+pub async fn inbox_list(app: AppHandle) -> Res<InboxList> {
+    let dir = app.path().download_dir().map_err(err)?;
+    let ignored = ignore_list(&app.state::<AppState>().db.lock().unwrap());
+    let d = dir.clone();
+    let items = tauri::async_runtime::spawn_blocking(move || list(&d)).await.map_err(err)??;
+    let (items, skipped): (Vec<_>, Vec<_>) = items.into_iter().partition(|i| !ignored.contains(&format!("{}|{}", i.name, i.size)));
+    Ok(InboxList { dir: dir.display().to_string(), items, ignored: skipped.len() })
+}
+
+#[tauri::command]
+pub async fn inbox_place(app: AppHandle, name: String, folder_id: i64, target: String, extract: bool) -> Res<Placed> {
+    let dir = app.path().download_dir().map_err(err)?;
+    let root = folder_root(&app.state::<AppState>().db.lock().unwrap(), folder_id)?;
+    if !probe_writable(&root) {
+        return Err(READ_ONLY_MSG.into());
+    }
+    tauri::async_runtime::spawn_blocking(move || place(&dir, &name, &root, &target, extract)).await.map_err(err)?
+}
+
+/// `key` ("ad|boyut") yoksayılanlara eklenir; boşsa liste temizlenir (hepsini geri getir).
+#[tauri::command]
+pub fn inbox_ignore(state: State<AppState>, key: Option<String>) -> Res<()> {
+    let db = state.db.lock().unwrap();
+    let list = match key {
+        Some(k) => {
+            let mut l = ignore_list(&db);
+            if !l.contains(&k) {
+                l.push(k);
+            }
+            l
+        }
+        None => vec![],
+    };
+    db.execute("INSERT OR REPLACE INTO settings(key, value) VALUES('inbox_ignore', ?)", [serde_json::to_string(&list).unwrap()])
+        .map_err(err)?;
+    Ok(())
 }
 
 #[cfg(test)]
