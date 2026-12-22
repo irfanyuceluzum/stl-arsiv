@@ -176,6 +176,13 @@ const kelimeler = (s) =>
     .split(/[\s-]+/)
     .filter((w) => w.length >= 3 && !GENEL_KELIME.has(w));
 
+/** Tek başına duran 3MF'lerin en çok bulunduğu raf (arşivden arşive adı değişir). */
+function mf3Rafi(figs) {
+  const n = new Map();
+  for (const f of figs) if (f.tek && !f.missing && f.types["3mf"]) n.set(f.kategori, (n.get(f.kategori) || 0) + 1);
+  return [...n].sort((a, b) => b[1] - a[1])[0]?.[0] ?? PARCA_KAT;
+}
+
 /** İndirilen öğe için raf ve klasör adı önerisi. `figs` arşivdeki figürler. */
 export function gelenOner(d, figs) {
   const temiz = adTemizle(d.name, d.folder);
@@ -210,6 +217,6 @@ export function gelenOner(d, figs) {
     for (const k of liste.split(" ")) if (k.length >= 3 && kucuk.includes(" " + k + " ")) return { raf: kat, ad: temiz, neden: `“${k}” kelimesinden tahmin` };
     for (const k of liste.match(/\b\w+ \w+\b/g) || []) if (kucuk.includes(" " + k + " ")) return { raf: kat, ad: temiz, neden: `“${k}” ifadesinden tahmin` };
   }
-  if (!d.folder && /\.3mf$/i.test(d.name)) return { raf: PARCA_KAT, ad: "", neden: "3MF baskı projesi" };
+  if (!d.folder && /\.3mf$/i.test(d.name)) return { raf: mf3Rafi(figs), ad: "", neden: "3MF baskı projesi" };
   return { raf: "Diğer Figürler", ad: temiz, neden: "eşleşme bulunamadı, kendin seçebilirsin" };
 }

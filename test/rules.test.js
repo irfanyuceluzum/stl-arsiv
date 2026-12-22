@@ -31,6 +31,13 @@ test("gelen kutusu önerisi", () => {
   assert.equal(gelenOner({ name: "naruto.stl" }, []).raf, "Anime");
 });
 
+test("3MF önerisi arşivdeki gerçek rafa gider", () => {
+  const f = (kategori) => ({ name: "x", seri: "", kategori, tek: true, types: { "3mf": 1 }, rel: "", folder_id: 1 });
+  const d = { name: "cat.3mf", folder: false };
+  assert.equal(gelenOner(d, [f("DC"), f("Home Decore"), f("Home Decore")]).raf, "Home Decore");
+  assert.equal(gelenOner(d, []).raf, "Ev-Dekor ve Karışık");
+});
+
 test("raf sırası", () => {
   assert.deepEqual(["Zorunlu", "Anime", "DC"].sort(katSira), ["DC", "Anime", "Zorunlu"]);
 });

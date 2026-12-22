@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { confirm } from "@tauri-apps/plugin-dialog";
 import { $, $$, BIN, IS_MAC, esc, fmtNum, fmtSize, imgSrc, STATUSES, STATUS, TYPE_LABEL, toast, trCompare } from "./util.js";
 import { katAd } from "./rules.js";
-import { S, byId, call, folderOf, on, online, reload, toggleFav } from "./state.js";
+import { S, byId, call, folderOf, on, online, reload, toggleFav, usableImages } from "./state.js";
 import { visible } from "./filters.js";
 import { calcChange, calcClick, calcHtml, measure, rerenderCalc, startCalc } from "./calc.js";
 import { open3d } from "./view3d.js";
@@ -118,7 +118,8 @@ function supportText(f) {
 function render() {
   const f = byId(current);
   if (!f) return;
-  const imgs = f.images;
+  const usable = usableImages(f);
+  const imgs = usable.length || !f.thumb ? usable : [f.thumb];
   if (mainImg >= imgs.length) mainImg = 0;
   const on = online(f);
   const hasStl = f.stl_count > 0;
@@ -140,7 +141,7 @@ function render() {
       <button class="icon-btn" data-act="close" title="Kapat (Esc)">×</button>
     </div>
     <div class="media">
-      ${imgs.length ? `<img class="main-img" src="${esc(imgSrc(imgs[mainImg]))}" alt="" />` : `<div class="main-img ph"><small>${hasStl ? "Önizleme yok. “3D görüntüle” ile oluştur." : "Görsel yok"}</small></div>`}
+      ${imgs.length ? `<img class="main-img" src="${esc(imgSrc(imgs[mainImg]))}" alt="" />` : `<div class="main-img ph"><small>${hasStl ? "Önizleme yok. “3D görüntüle” ile oluştur." : f.images.length ? "Disk takılı değil" : "Görsel yok"}</small></div>`}
       ${imgs.length > 1 ? `<div class="strip">${imgs.map((p, i) => `<img src="${esc(imgSrc(p))}" data-img="${i}" class="${i === mainImg ? "on" : ""}" alt="" loading="lazy" />`).join("")}</div>` : ""}
     </div>
     <div class="d-body">

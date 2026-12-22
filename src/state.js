@@ -45,6 +45,12 @@ export const folderOf = (f) => S.folders.find((x) => x.id === f.folder_id);
 /** Figürün dosyalarına şu an ulaşılabiliyor mu (disk takılı ve kayıt yerinde). */
 export const online = (f) => !f.missing && !!folderOf(f)?.reachable;
 
+/** Şu an açılabilecek görseller: disk takılı değilse o diskteki yollar hiç denenmez. */
+export function usableImages(f) {
+  const root = folderOf(f);
+  return root?.reachable === false ? f.images.filter((p) => !p.startsWith(root.path)) : f.images;
+}
+
 export async function call(cmd, args) {
   try {
     return await invoke(cmd, args);

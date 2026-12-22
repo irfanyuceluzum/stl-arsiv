@@ -75,9 +75,12 @@ function draw() {
   else {
     const opts = shelfOptions();
     const roots = S.folders.filter((f) => f.reachable);
+    if (!roots.length) h += `<p class="note">Arşiv diski takılı değil. Yerleştirmek için diski tak; liste kendiliğinden güncellenir.</p>`;
     h += IB.data.items
       .map((d, i) => {
         const o = gelenOner(d, S.figs);
+        // Önerilen raf henüz yoksa da seçilebilsin; yoksa seçim sessizce ilk rafa kayar.
+        const shelves = opts.some((x) => x.value === o.raf) ? opts : [...opts, { value: o.raf, label: katAd(o.raf) }];
         const type = d.folder ? "Klasör" : (d.name.split(".").pop() || "").toUpperCase().slice(0, 7);
         const inner = d.inner_3d > 0 && (d.folder || d.archive) ? `, içinde ${d.inner_3d} model dosyası` : "";
         const root = o.folderId && roots.some((r) => r.id === o.folderId) ? o.folderId : roots[0]?.id;
@@ -87,11 +90,11 @@ function draw() {
           <div class="ib-info"><b>${esc(d.name)}</b><span class="muted">${fmtSize(d.size)}, ${fmtDate(d.mtime)}${esc(inner)}</span><span class="muted">Öneri: ${esc(o.neden)}</span></div>
           <div class="ib-target">
             ${roots.length > 1 ? `<label>Arşiv<select data-k="root">${roots.map((r) => `<option value="${r.id}" ${r.id === root ? "selected" : ""}>${esc(r.path)}</option>`).join("")}</select></label>` : `<input type="hidden" data-k="root" value="${root ?? ""}">`}
-            <label>Raf<select data-k="shelf">${opts.map((x) => `<option value="${esc(x.value)}" ${x.value === o.raf ? "selected" : ""}>${esc(x.label)}</option>`).join("")}</select></label>
+            <label>Raf<select data-k="shelf">${shelves.map((x) => `<option value="${esc(x.value)}" ${x.value === o.raf ? "selected" : ""}>${esc(x.label)}</option>`).join("")}</select></label>
             <label>Klasör adı<input type="text" data-k="name" value="${esc(o.ad)}" list="ib-names-${i}" placeholder="${d.folder ? "Figür adı" : "Boşsa rafa doğrudan konur"}"><datalist id="ib-names-${i}">${names.map((n) => `<option value="${esc(n)}">`).join("")}</datalist></label>
             ${d.archive ? `<label class="check"><input type="checkbox" data-k="extract" ${d.inner_3d !== 0 ? "checked" : ""}> Arşivi aç</label>` : ""}
           </div>
-          <div class="ib-actions"><button class="btn primary" data-ib="place" ${S.folders.find((r) => r.id === root)?.writable ? "" : 'disabled title="Arşiv diski salt okunur"'}>Yerleştir</button><button class="btn" data-ib="ignore">Yoksay</button></div>
+          <div class="ib-actions"><button class="btn primary" data-ib="place" ${S.folders.find((r) => r.id === root)?.writable ? "" : `disabled title="${roots.length ? "Arşiv diski salt okunur" : "Arşiv diski takılı değil"}"`}>Yerleştir</button><button class="btn" data-ib="ignore">Yoksay</button></div>
         </div>`;
       })
       .join("");

@@ -2,7 +2,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { $, $$, STATUS, TYPE_LABEL, debounce, esc, fmtNum, fmtSize, imgSrc, trCompare } from "./util.js";
 import { basHarf, katAd } from "./rules.js";
-import { S, byId, on, online, saveView, toggleFav } from "./state.js";
+import { S, byId, on, online, saveView, toggleFav, usableImages } from "./state.js";
 import { FILTERS, onlyArchive, visible } from "./filters.js";
 import { needsPreview } from "./previews.js";
 import { openDetail, refreshDetail } from "./detail.js";
@@ -21,12 +21,12 @@ function renderToolbar() {
 }
 
 /** Kart görseli adayları: önce yerel küçük kopya (disk takılı olmasa da görünür). */
-const cardImages = (f) => (f.thumb ? [f.thumb, ...f.images] : f.images);
+const cardImages = (f) => [...(f.thumb ? [f.thumb] : []), ...usableImages(f)];
 
 function cardImage(f) {
   const imgs = cardImages(f);
   if (!imgs.length) {
-    const hint = f.missing ? "Dosya bulunamadı" : f.stl_count && online(f) ? "STL var, önizleme çizilebilir" : onlyArchive(f) ? "Arşiv dosyası, açılmamış" : "Görsel yok";
+    const hint = f.missing ? "Dosya bulunamadı" : f.images.length ? "Disk takılı değil" : f.stl_count && online(f) ? "STL var, önizleme çizilebilir" : onlyArchive(f) ? "Arşiv dosyası, açılmamış" : "Görsel yok";
     return `<div class="ph"><b>${esc(basHarf(f.name))}</b><small>${hint}</small></div>`;
   }
   return `<img src="${esc(imgSrc(imgs[0]))}" data-i="0" alt="" loading="lazy" />`;

@@ -29,7 +29,8 @@
 
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; overflow: hidden; }
-body { background: var(--bg); }
+body { background: var(--bg); user-select: none; -webkit-user-select: none; }
+input, textarea, code, .list td, .d-head h2 { user-select: text; -webkit-user-select: text; }
 button, input, select, textarea { font: inherit; color: inherit; }
 a { color: var(--accent); }
 .hidden, [hidden] { display: none !important; }
